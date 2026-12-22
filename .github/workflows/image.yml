@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     env:
-      GOMEMLIMIT: 10GiB
+      GOMEMLIMIT: 12GiB
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -72,7 +72,7 @@ jobs:
           lunch custom_padgo_x86_64 cp4a userdebug
           test "$CUSTOM_BUILD" = padgo_x86_64
       - name: Generate Ninja graph with Soong and Kati
-        timeout-minutes: 35
+        timeout-minutes: 45
         working-directory: ${{ runner.temp }}/android
         run: bash "$GITHUB_WORKSPACE/emulator/graph.sh"
       - name: Compile and package emulator image
