@@ -1,0 +1,7 @@
+<resources>
+    <integer name="config_stableDeviceDisplayWidth">1720</integer>
+    <integer name="config_stableDeviceDisplayHeight">2408</integer>
+    <integer name="config_defaultPeakRefreshRate">90</integer>
+    <integer name="config_defaultRefreshRate">0</integer>
+    <string name="config_mainBuiltInDisplayCutout" translatable="false"></string>
+</resources>

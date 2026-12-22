@@ -1,0 +1,17 @@
+# OPD2305 compatibility experiment
+
+Run `make compat` with Python 3.11+ and xmllint. It stages an opt-in Soong module in `out/device/oneplus/OPD2305/compat` and validates the input XML against Android 17's compatibility matrix schema. The default PixelOS 17 matrices remain intact. For a future experimental product, place the staged directory at that path relative to the Android source root and inherit its product.mk only from the OPD2305 product. The module must be visible to Make if the device defines a Soong namespace. No product currently consumes this fragment.
+
+The source is the [official PixelOS 16 QPR2 framework matrix for FCM 6](https://github.com/PixelOS-AOSP/android_hardware_interfaces/blob/e83cd09a6ff6acbd39c56fbe06b192813eda5d95/compatibility_matrices/compatibility_matrix.6.xml). Android 17 supplies the kernel_config_s_5.10 module. This experiment preserves the stock vendor and kernel target levels. The matrix describes interfaces and cannot restore framework support that Android 17 removed. Do not ship historical declarations without validating real clients, Android compatibility requirements and the complete generated image.
+
+## Evidence from MediaTek products
+
+* [Realme nemo](https://github.com/PixelOS-Devices/android_device_realme_nemo/commit/b96421395175d6b8058677abb31119e2f6e09d35) moved its device target to 7. Its [device matrix](https://github.com/PixelOS-Devices/android_device_realme_nemo/blob/a8b27ca800c963f36c655d089b8ca4b3f2f47756/device_framework_matrix.xml) includes HIDL health 2.1. Its product builds the AOSP Bluetooth audio implementation.
+* [Motorola cancunf](https://github.com/PixelOS-Devices/android_device_motorola_cancunf/commit/ec428f028647d30171ef3d422ab58dc73deb5db3) also moved to 7 and [removed MediaTek audio provider components](https://github.com/PixelOS-Devices/android_device_motorola_cancunf/commit/e4549fe5de9c809f4ac4b14f010e599fbb5ab9eb). Both projects build vendor components. Their target-level edits alone cannot migrate our stock vendor.
+* The [PixelOS 17 Bluetooth client](https://github.com/PixelOS-AOSP/android_packages_modules_Bluetooth/blob/2bb042b42ded8d978a038e95b944f2663e8c5123/system/audio_hal_interface/hal_version_manager.cc) checks AIDL first, then HIDL 2.1 and 2.0. Stock declares HIDL 2.1 with A2DP offload disabled by default. Avoid declaring a new AIDL provider without its service and policy.
+
+## What the results mean
+
+`make audit` additionally uses private 3101 files. It reads the boot kernel's embedded config and checks base and conditional settings for 5.10 S and T. T is a comparison only. The actual kernel target is 6. The HIDL screen unions versions by package across the primary vendor manifest and common vendor/ODM fragments. A single matching version counts as overlap. It excludes SKU files, vendor extensions, override precedence, instance names and AIDL versions. A positive result does not prove compatibility.
+
+Before accepting this approach, build the module with Soong and inspect the generated system matrix including its kernel section. Require a complete checkvintf run on target files with SKU properties, SELinux and kernel data. Check the Bluetooth client, Wi-Fi authentication and hotspot providers, charging and battery reporting on real hardware. Verify audio routing, speaker protection and standby. If legacy support fails, evaluate a rebuilt vendor using the official level 7 device patterns and AIDL providers. Keep enforcement enabled and preserve the stock kernel target independently.

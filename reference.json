@@ -1,0 +1,78 @@
+{
+  "upstream": {
+    "branch": "refs/heads/seventeen-qpr2",
+    "manifest": "9a1763be2da6f2763fefac2f0d6e9d381bedbcb8",
+    "aosp": "refs/tags/android-17.0.0_r2",
+    "matrix_levels": [
+      7,
+      8,
+      202404,
+      202504,
+      202604
+    ],
+    "vndk31_project": true,
+    "policy31_source": true,
+    "display_resource_names_match": true
+  },
+  "stock": {
+    "framework_matrix_6": true,
+    "sepolicy_mapping_31.0": true,
+    "vndk_31_apex": true,
+    "missing_framework_defaults": [],
+    "oplus_brightness_xml": true
+  },
+  "stock_fcm": 6,
+  "compatibility_screen": {
+    "common_manifest_files": 58,
+    "kernel_target_level": "6",
+    "level_6": {
+      "hidl_names_without_version_overlap": {},
+      "kernel_profile": {
+        "kernel": "5.10.246",
+        "minimum": "5.10.43",
+        "minimum_met": true,
+        "checks": 270,
+        "differences": []
+      }
+    },
+    "level_7": {
+      "hidl_names_without_version_overlap": {
+        "android.hardware.bluetooth.audio": [
+          "2.1"
+        ],
+        "android.hardware.health": [
+          "2.1"
+        ],
+        "android.hardware.wifi.hostapd": [
+          "1.3"
+        ],
+        "android.hardware.wifi.supplicant": [
+          "1.4"
+        ]
+      },
+      "kernel_profile": {
+        "kernel": "5.10.246",
+        "minimum": "5.10.107",
+        "minimum_met": true,
+        "checks": 285,
+        "differences": []
+      }
+    },
+    "bluetooth": {
+      "stock_hidl": [
+        "2.1"
+      ],
+      "stock_factory_symbol_string": true,
+      "pixelos_hidl_fallback": true,
+      "pixelos_hidl_a2dp_sources": true,
+      "stock_a2dp_offload_disabled_default": true
+    }
+  },
+  "stock_fcm_in_upstream_defaults": false,
+  "main_vendor_hal_formats_absent_from_matrix7": [
+    "android.hardware.bluetooth.audio (hidl)"
+  ],
+  "theoretical_system_ceiling": 5387640832,
+  "rom_compiled": false,
+  "hardware_tested": false
+}

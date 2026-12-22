@@ -1,0 +1,12 @@
+/local/
+/out/
+__pycache__/
+*.apk
+*.img
+*.zip
+*.pem
+*.pk8
+*.jks
+*.bin
+*.so
+*.apex

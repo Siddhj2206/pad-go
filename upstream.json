@@ -1,0 +1,98 @@
+{
+  "manifest": {
+    "repo": "android_manifest",
+    "commit": "9a1763be2da6f2763fefac2f0d6e9d381bedbcb8",
+    "path": "default.xml",
+    "sha256": "a615204d60b8edfdd5be9a044d6ac1d151dfc6ba3c0e2625751c5944ab26e6db"
+  },
+  "pixelos": {
+    "repo": "android_manifest",
+    "commit": "9a1763be2da6f2763fefac2f0d6e9d381bedbcb8",
+    "path": "snippets/pixelos.xml",
+    "sha256": "a2197c783666464fd6cb1027bd95c31c6ed6af69f2d8672ee384d3ff14f5432d"
+  },
+  "hardware_interfaces": {
+    "repo": "android_hardware_interfaces",
+    "commit": "fffe52711a1bfb914b103bb135f0798c65bac43c",
+    "path": "compatibility_matrices/Android.bp",
+    "sha256": "648d30be0f0703b02bbc7a867b90d749df4e115ce37e09948c207ffb5bf958cb"
+  },
+  "matrix7": {
+    "repo": "android_hardware_interfaces",
+    "commit": "fffe52711a1bfb914b103bb135f0798c65bac43c",
+    "path": "compatibility_matrices/compatibility_matrix.7.xml",
+    "sha256": "cd6d623b75e299e7800e2d13abe5824ca724b11398e7b59385394aad5e5843b4"
+  },
+  "system_sepolicy": {
+    "repo": "android_system_sepolicy",
+    "commit": "b74a4440f9232ecd8783279f93eed3d554c4249e",
+    "path": "private/compat/31.0/31.0.cil",
+    "sha256": "f591f19de00982ca33f01660a98bc707096375c7d0b225cd92c2e07e70403df6"
+  },
+  "vendor_custom": {
+    "repo": "android_vendor_custom",
+    "commit": "f7019d0bd656bba60cefc9f7ab11529c3264fa74",
+    "path": "config/common_full_tablet_wifionly.mk",
+    "sha256": "baf5ffaeaef4743bce95c19f4681e28444f962004b5b523fa00f7edbd11be21c"
+  },
+  "frameworks_base": {
+    "repo": "android_frameworks_base",
+    "commit": "ec8f3f4e679e4c964840182c1c6fa8b83aa8bca6",
+    "path": "core/res/res/values/config.xml",
+    "sha256": "535ef6fb09e379007074bc5a2b436a4fc1a653d4dfc34329b21d2b834d0a178d"
+  },
+  "matrix6": {
+    "repo": "android_hardware_interfaces",
+    "commit": "e83cd09a6ff6acbd39c56fbe06b192813eda5d95",
+    "path": "compatibility_matrices/compatibility_matrix.6.xml",
+    "sha256": "b45c3e04bb36dac46a744a52c0b61ea80b869ff9d1cd7328993d0a7618e95165"
+  },
+  "bt_manager": {
+    "repo": "android_packages_modules_Bluetooth",
+    "commit": "2bb042b42ded8d978a038e95b944f2663e8c5123",
+    "path": "system/audio_hal_interface/hal_version_manager.cc",
+    "sha256": "b1f88ec2dafbeaa9baf13636926112374d1a00e16b1c93744dd09af05414f860"
+  },
+  "bt_build": {
+    "repo": "android_packages_modules_Bluetooth",
+    "commit": "2bb042b42ded8d978a038e95b944f2663e8c5123",
+    "path": "system/audio_hal_interface/Android.bp",
+    "sha256": "80322826de225f57a8ea9754978c57578f2c30eb00a2c78d96af2b9bf0a07256"
+  },
+  "s_base": {
+    "repo": "android_kernel_configs",
+    "commit": "21abbdf03e089b02dcb9dfd922446810ce0a8b1f",
+    "path": "s/android-5.10/android-base.config",
+    "sha256": "26ea5c3c19e3547e8d1a74415c60e6ab2678230488d26baeb8aa9f07f905676f"
+  },
+  "s_conditions": {
+    "repo": "android_kernel_configs",
+    "commit": "21abbdf03e089b02dcb9dfd922446810ce0a8b1f",
+    "path": "s/android-5.10/android-base-conditional.xml",
+    "sha256": "085c6d9696a455fe8c3f13bb84f0c25b649f12a313b5b74fb53c3622590d4bf4"
+  },
+  "s_bp": {
+    "repo": "android_kernel_configs",
+    "commit": "21abbdf03e089b02dcb9dfd922446810ce0a8b1f",
+    "path": "s/android-5.10/Android.bp",
+    "sha256": "94a06c2ba68c8c4697096cf444a7a63c8a69759f13fe441309c174dfedd4233f"
+  },
+  "t_base": {
+    "repo": "android_kernel_configs",
+    "commit": "21abbdf03e089b02dcb9dfd922446810ce0a8b1f",
+    "path": "t/android-5.10/android-base.config",
+    "sha256": "1299f2a7f997995eedd1597f064d70788b721ce58325ecf44f8ecec1aa5264b1"
+  },
+  "t_conditions": {
+    "repo": "android_kernel_configs",
+    "commit": "21abbdf03e089b02dcb9dfd922446810ce0a8b1f",
+    "path": "t/android-5.10/android-base-conditional.xml",
+    "sha256": "717adfbbc09f1546a4f69ce158efbea2c654f42ec1914e1052616c28235a3025"
+  },
+  "t_bp": {
+    "repo": "android_kernel_configs",
+    "commit": "21abbdf03e089b02dcb9dfd922446810ce0a8b1f",
+    "path": "t/android-5.10/Android.bp",
+    "sha256": "0fe571e23e0a99673ddd5e1104c91733ac0413a3f6126968c4d4fda1f3ba220a"
+  }
+}
