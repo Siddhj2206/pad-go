@@ -94,5 +94,11 @@
     "commit": "21abbdf03e089b02dcb9dfd922446810ce0a8b1f",
     "path": "t/android-5.10/Android.bp",
     "sha256": "0fe571e23e0a99673ddd5e1104c91733ac0413a3f6126968c4d4fda1f3ba220a"
+  },
+  "kconfig_fixup": {
+    "repo": "android_kernel_configs",
+    "commit": "21abbdf03e089b02dcb9dfd922446810ce0a8b1f",
+    "path": "tools/kconfig_xml_fixup.py",
+    "sha256": "0c5bb300ddb322f800530bcc0b13020bcd65ee6ec0019e41ff845cf45178e9ec"
   }
 }

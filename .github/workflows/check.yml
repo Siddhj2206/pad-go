@@ -1,22 +1,80 @@
-name: Pad Go offline checks
-on: [push, pull_request]
+name: Pad Go component builds
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      measure:
+        description: Measure spare disk after removing unused hosted runner tools
+        type: boolean
+        default: false
 permissions:
   contents: read
+concurrency:
+  group: pad-go-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
-  test:
+  components:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [overlay, compatibility]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: python3 -m unittest discover -s tests -v
-      - name: Build unsigned resource overlay with public SDK
+      - if: matrix.component == 'overlay'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: local/android17.jar
+          key: android-jar-${{ hashFiles('scripts/sdk.sh') }}
+      - name: Compile twice and inspect unsigned APK
+        if: matrix.component == 'overlay'
+        run: bash scripts/check_overlay.sh
+      - name: Test compatibility logic and generate kernel inputs
+        if: matrix.component == 'compatibility'
         run: |
-          make overlay
+          python3 -m unittest discover -s tests -v
           if ! command -v xmllint >/dev/null; then
             sudo apt-get update
             sudo apt-get install -y libxml2-utils
           fi
-          make compat
-          cat out/resources.txt
+          python3 -m scripts.kernel_matrix
+      - name: Save unsigned APK and inspection output
+        if: matrix.component == 'overlay' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: OPD2305-display-unsigned
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            out/PadGoDisplayOverlay.apk
+            out/SHA256SUMS
+            out/resources.txt
+            out/badging.txt
+  capacity:
+    if: github.event_name == 'workflow_dispatch' && inputs.measure
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - name: Measure a fresh hosted VM before and after Mercury cleanup
+        run: |
+          snapshot() {
+            df -B1 --output=avail "$GITHUB_WORKSPACE" | tail -1
+          }
+          before=$(snapshot)
+          nproc
+          free -h
+          df -h /
+          for dir in /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/powershell /usr/lib/swift; do
+            sudo rm -rf -- "$dir" &
+          done
+          wait
+          docker image prune -af >/dev/null
+          after=$(snapshot)
+          echo "Available bytes before=$before after=$after recovered=$((after-before))" | tee -a "$GITHUB_STEP_SUMMARY"
+          df -h /
