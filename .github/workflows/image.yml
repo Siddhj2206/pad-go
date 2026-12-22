@@ -10,6 +10,8 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 350
+    env:
+      GOMEMLIMIT: 11GiB
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -59,6 +61,8 @@ jobs:
           rm -rf .repo/project-objects
           sudo btrfs filesystem sync .
           df -h .
+          sudo btrfs filesystem mkswapfile --size 10G .repo/build.swap
+          sudo swapon .repo/build.swap
           free -h
       - name: Configure x86_64 PixelOS Wi-Fi tablet
         working-directory: ${{ runner.temp }}/android
@@ -67,6 +71,15 @@ jobs:
           source build/envsetup.sh
           lunch custom_padgo_x86_64 cp4a userdebug
           test "$CUSTOM_BUILD" = padgo_x86_64
+      - name: Generate Ninja graph with Soong and Kati
+        timeout-minutes: 35
+        working-directory: ${{ runner.temp }}/android
+        run: |
+          source build/envsetup.sh
+          lunch custom_padgo_x86_64 cp4a userdebug
+          (while true; do free -h; df -h .; ps -eo comm,rss --sort=-rss | head -6; sleep 60; done) &
+          monitor=$!
+          trap 'kill "$monitor" 2>/dev/null || true' EXIT
           m -j2 nothing
       - name: Compile and package emulator image
         working-directory: ${{ runner.temp }}/android
