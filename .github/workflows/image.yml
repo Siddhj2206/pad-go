@@ -1,0 +1,93 @@
+name: PixelOS 17 emulator image
+on: workflow_dispatch
+permissions:
+  contents: read
+concurrency:
+  group: pixelos-emulator-image
+  cancel-in-progress: false
+jobs:
+  image:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Prepare disposable compressed workspace
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/powershell /usr/lib/swift &
+          cleanup=$!
+          sudo apt-get update -qq
+          sudo apt-get install -y age btrfs-progs flex bison libxml2-utils git-lfs gperf zip libncurses-dev
+          wait "$cleanup"
+          docker image prune -af >/dev/null
+          mkdir "$RUNNER_TEMP/android"
+          free_mb=$(df -Pm "$RUNNER_TEMP" | awk 'END{print $4}')
+          truncate -s "$((free_mb-6144))M" "$RUNNER_TEMP/disk"
+          mkfs.btrfs -q "$RUNNER_TEMP/disk"
+          sudo mount -o loop,compress-force=zstd:3,noatime "$RUNNER_TEMP/disk" "$RUNNER_TEMP/android"
+          sudo chown "$USER" "$RUNNER_TEMP/android"
+          df -h "$RUNNER_TEMP/android"
+      - name: Initialize official PixelOS manifest
+        working-directory: ${{ runner.temp }}/android
+        run: |
+          curl -fsSL --retry 3 https://storage.googleapis.com/git-repo-downloads/repo -o "$RUNNER_TEMP/repo"
+          echo "d5a78beb87231cadcab6cf40a4db7ea563db70e67a21c249c99090fed6b448a7  $RUNNER_TEMP/repo" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/repo"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+          git config --global user.name 'Pad Go CI'
+          git config --global user.email 'build@example.invalid'
+          "$RUNNER_TEMP/repo" init -u https://github.com/PixelOS-AOSP/android_manifest.git -b seventeen-qpr2 --depth=1 --git-lfs --no-clone-bundle </dev/null
+          git -C .repo/manifests rev-parse HEAD
+          "$RUNNER_TEMP/repo" list -a -p > "$RUNNER_TEMP/projects"
+          wc -l "$RUNNER_TEMP/projects"
+      - name: Sync emulator and platform sources
+        working-directory: ${{ runner.temp }}/android
+        run: |
+          repo sync -c --nmu --no-tags --no-clone-bundle --retry-fetches=2 --fail-fast -j4 build/make build/soong device/generic/goldfish vendor/custom vendor/lineage
+          repo sync -c --nmu --no-tags --no-clone-bundle --retry-fetches=2 --fail-fast -j4
+          repo manifest -r -o "$RUNNER_TEMP/revisions.xml"
+          df -h .
+      - name: Configure x86_64 PixelOS Wi-Fi tablet
+        working-directory: ${{ runner.temp }}/android
+        run: |
+          mkdir -p device/padgo
+          cp -r "$GITHUB_WORKSPACE/emulator/product" device/padgo/emulator
+          cp -r "$GITHUB_WORKSPACE/overlay" device/padgo/emulator/overlay
+          source build/envsetup.sh
+          lunch sdk_padgo_x86_64 cp4a userdebug
+          m -j3 nothing
+      - name: Compile and package emulator image
+        working-directory: ${{ runner.temp }}/android
+        run: |
+          source build/envsetup.sh
+          lunch sdk_padgo_x86_64 cp4a userdebug
+          m -j3 emu_img_zip
+          archive="$ANDROID_PRODUCT_OUT/sdk-repo-linux-system-images.zip"
+          unzip -tq "$archive"
+          sha256sum "$archive"
+          unzip -Z1 "$archive" | grep -E '/(system.img|vendor.img|kernel-ranchu|ramdisk.img)$'
+          age -R "$GITHUB_WORKSPACE/emulator/image-recipient.pub" -o "$RUNNER_TEMP/image.zip.age" "$archive"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: emulator-image-encrypted
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/image.zip.age
+            ${{ runner.temp }}/revisions.xml
+      - name: Record source and disk progress
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP/android" || exit 0
+          df -h .
+          if [[ -f "$RUNNER_TEMP/projects" ]]; then
+            python3 - "$RUNNER_TEMP/projects" <<'PY'
+          from pathlib import Path
+          import sys
+          projects = Path(sys.argv[1]).read_text().splitlines()
+          print("Checked-out project directories", sum((Path(p)/".git").exists() for p in projects), "of", len(projects))
+          PY
+          fi
