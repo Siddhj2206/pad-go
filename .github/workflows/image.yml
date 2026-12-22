@@ -63,17 +63,16 @@ jobs:
       - name: Configure x86_64 PixelOS Wi-Fi tablet
         working-directory: ${{ runner.temp }}/android
         run: |
-          mkdir -p device/padgo
-          cp -r "$GITHUB_WORKSPACE/emulator/product" device/padgo/emulator
-          cp -r "$GITHUB_WORKSPACE/overlay" device/padgo/emulator/overlay
+          bash "$GITHUB_WORKSPACE/emulator/stage.sh"
           source build/envsetup.sh
-          lunch sdk_padgo_x86_64 cp4a userdebug
+          lunch custom_padgo_x86_64 cp4a userdebug
+          test "$CUSTOM_BUILD" = padgo_x86_64
           m -j2 nothing
       - name: Compile and package emulator image
         working-directory: ${{ runner.temp }}/android
         run: |
           source build/envsetup.sh
-          lunch sdk_padgo_x86_64 cp4a userdebug
+          lunch custom_padgo_x86_64 cp4a userdebug
           m -j3 emu_img_zip
           archive="$ANDROID_PRODUCT_OUT/sdk-repo-linux-system-images.zip"
           unzip -tq "$archive"

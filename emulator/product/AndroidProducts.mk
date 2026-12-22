@@ -1,1 +1,1 @@
-PRODUCT_MAKEFILES := $(LOCAL_DIR)/sdk_padgo_x86_64.mk
+PRODUCT_MAKEFILES := $(LOCAL_DIR)/custom_padgo_x86_64.mk
