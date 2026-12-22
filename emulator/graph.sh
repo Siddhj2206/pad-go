@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Only run on the disposable Linux Actions VM. Leave the Actions agent outside
+# the build cgroup so memory pressure cannot take its diagnostic logs with it.
+set -eo pipefail
+test "$GITHUB_ACTIONS" = true
+group="/sys/fs/cgroup/padgo-$GITHUB_RUN_ID"
+sudo mkdir "$group"
+echo $((12*1024*1024*1024)) | sudo tee "$group/memory.max"
+echo $((4*1024*1024*1024)) | sudo tee "$group/memory.swap.max"
+echo 1 | sudo tee "$group/memory.oom.group"
+report() {
+  for stat in memory.peak memory.swap.peak memory.events; do
+    if [[ -r "$group/$stat" ]]; then echo "$stat"; cat "$group/$stat"; fi
+  done
+  free -h
+  df -h .
+}
+trap report EXIT
+(
+  build_pid=$BASHPID
+  echo "$build_pid" | sudo tee "$group/cgroup.procs" >/dev/null
+  grep -qx "$build_pid" "$group/cgroup.procs"
+  # shellcheck disable=SC1091
+  source build/envsetup.sh
+  lunch custom_padgo_x86_64 cp4a userdebug
+  m -j2 nothing
+)

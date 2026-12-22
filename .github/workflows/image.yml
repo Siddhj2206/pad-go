@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     env:
-      GOMEMLIMIT: 11GiB
+      GOMEMLIMIT: 10GiB
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -74,13 +74,7 @@ jobs:
       - name: Generate Ninja graph with Soong and Kati
         timeout-minutes: 35
         working-directory: ${{ runner.temp }}/android
-        run: |
-          source build/envsetup.sh
-          lunch custom_padgo_x86_64 cp4a userdebug
-          (while true; do free -h; df -h .; ps -eo comm,rss --sort=-rss | head -6; sleep 60; done) &
-          monitor=$!
-          trap 'kill "$monitor" 2>/dev/null || true' EXIT
-          m -j2 nothing
+        run: bash "$GITHUB_WORKSPACE/emulator/graph.sh"
       - name: Compile and package emulator image
         working-directory: ${{ runner.temp }}/android
         run: |
