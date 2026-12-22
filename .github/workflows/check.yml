@@ -123,6 +123,7 @@ jobs:
         with:
           path: |
             local/build37.zip
-          key: framework-res-${{ hashFiles('scripts/framework_resources.sh', 'upstream.json') }}
-      - name: Compile PixelOS framework and SystemUI resources and link remote colors
+            local/monet-cache
+          key: framework-res-${{ hashFiles('scripts/framework_resources.sh', 'scripts/monet.sh', 'upstream.json') }}
+      - name: Build framework-res, relink display overlay and compile SystemUI resources
         run: /usr/bin/time -v bash scripts/framework_resources.sh

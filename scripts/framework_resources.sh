@@ -12,6 +12,8 @@ sdk() {
   unzip -p local/build37.zip android-37.0/aapt2 >local/resource-aapt2
   chmod +x local/resource-aapt2
 }
+bash scripts/monet.sh &
+monet_pid=$!
 sdk &
 pid=$!
 root=$PWD
@@ -23,7 +25,7 @@ if [[ ! -d .git ]]; then
   git config remote.origin.promisor true
   git config remote.origin.partialclonefilter blob:none
 fi
-paths=(core/res/res packages/SystemUI/res core/res/remote_color_resources_res core/res/RemoteThemeColorsAndroidManifest.xml)
+paths=(core/res/AndroidManifest.xml core/res/res packages/SystemUI/res core/res/remote_color_resources_res core/res/RemoteThemeColorsAndroidManifest.xml)
 if ! git --no-lazy-fetch cat-file -e "$commit^{commit}" 2>/dev/null; then
   git fetch --depth=1 --no-tags --filter=blob:none origin "$commit"
 fi
@@ -52,5 +54,27 @@ for tree in core/res/res packages/SystemUI/res; do
   echo "$tree compiled $count of $expected inputs"
   [[ "$count" == "$expected" && "$count" -gt 0 ]]
   du -sh "$dest"
+  if [[ $tree == core/res/res ]]; then find "$dest" -name "*.flat" | sort >"$out/core.rsp"; fi
 done
 du -sh .git core packages
+wait "$monet_pid"
+mkdir -p "$out/generated/raw"
+cp "$out/remote_views_color_resources.arsc" "$out/generated/raw/"
+cp core/res/remote_color_resources_res/symbols.xml "$out/generated/values/"
+"$tool" compile --dir "$out/generated" -o "$out/extra.zip"
+"$tool" link --manifest core/res/AndroidManifest.xml --min-sdk-version 37 --target-sdk-version 37 \
+  --no-auto-version --auto-add-overlay --enable-sparse-encoding --private-symbols com.android.internal \
+  --feature-flags "$flags" -o "$out/framework-res.apk" "@$out/core.rsp" "$out/extra.zip"
+cd "$root"
+"$tool" compile --dir overlay/res -o "$out/overlay.zip"
+"$tool" link --manifest overlay/AndroidManifest.xml -I "$out/framework-res.apk" -o "$out/display.apk" "$out/overlay.zip"
+cd "$out"
+for apk in framework-res.apk display.apk; do
+  unzip -tq "$apk"
+  "$tool" dump resources "$apk" | awk '$1=="resource" {print $3}' | sort -u >"$apk.names"
+done
+test "$(wc -l <display.apk.names)" -eq 5
+comm -23 display.apk.names framework-res.apk.names >missing.txt
+test ! -s missing.txt
+sha256sum framework-res.apk display.apk | tee SHA256SUMS
+du -h framework-res.apk
