@@ -1,0 +1,11 @@
+android.app.api_notification_action_custom:ro=true
+android.app.enable_incoming_call_light_colors:ro=true
+android.appwidget.flags.use_smaller_app_widget_system_radius:ro=true
+android.companion.virtualdevice.flags.support_single_app_mirroring:ro=true
+android.net.platform.flags.powered_off_finding_message_new_product_name:ro=false
+com.android.media.flags.enable_share_cast_in_media_chooser_dialog:ro=true
+com.android.systemui.desktop_sizing:ro=false
+com.android.systemui.dream_overlay_updated_ui:ro=true
+com.android.systemui.fullscreen_global_actions_lite:ro=true
+com.android.window.flags.enable_tv_splash_screen:ro=false
+com.android.systemui.status_icons_in_compose_refresh:ro=true

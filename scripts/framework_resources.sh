@@ -33,7 +33,7 @@ git ls-tree -r "$commit" -- "${paths[@]}" | awk '{print $3}' | sort -u |
 if [[ -s .git/resource-wants ]]; then
   git fetch --no-tags --no-write-fetch-head --filter=blob:none --stdin origin <.git/resource-wants
 fi
-git --no-lazy-fetch archive "$commit" -- "${paths[@]}" | tar -x
+git --no-lazy-fetch checkout "$commit" -- "${paths[@]}"
 wait "$pid"
 tool=$root/local/resource-aapt2
 out=$root/out/resources
@@ -42,9 +42,11 @@ out=$root/out/resources
 "$tool" link --manifest core/res/RemoteThemeColorsAndroidManifest.xml -o "$out/remote.apk" "$out/remote.zip"
 unzip -p "$out/remote.apk" resources.arsc > "$out/remote_views_color_resources.arsc"
 test -s "$out/remote_views_color_resources.arsc"
+# Snapshot of the AOSP cp4a resource flags used by these two source trees.
+flags=$(paste -sd, "$root/compat/resource-flags.txt")
 for tree in core/res/res packages/SystemUI/res; do
   dest=$(mktemp -d "$out/flat.XXXXXXXX")
-  find "$tree" -type f -print0 | sort -z | xargs -0 -P "${JOBS:-$(nproc)}" -n 64 "$tool" compile --no-crunch -o "$dest"
+  find "$tree" -type f -print0 | sort -z | xargs -0 -P "${JOBS:-$(nproc)}" -n 64 "$tool" compile --feature-flags "$flags" --no-crunch -o "$dest"
   count=$(find "$dest" -name '*.flat' -type f -size +0c | wc -l)
   expected=$(git ls-tree -r "$commit" -- "$tree" | wc -l)
   echo "$tree compiled $count of $expected inputs"
