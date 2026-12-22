@@ -39,4 +39,12 @@ Read-only trees are under local/refs. No donor binaries or board values were tra
 - [Motorola cancunf, MT6855](https://github.com/PixelOS-Devices/android_device_motorola_cancunf/tree/851cbcfc00939e1263a9ed07407d0bb7fb806248) illustrates Virtual A/B and OTA partition selection.
 - [OnePlus Pad 2](https://github.com/PixelOS-Devices/android_device_oneplus_caihong/tree/55bacb4e89032c0f1319d551ab984f925be100f2) provides Wi-Fi tablet product configuration and the GMS communications exclusion. Its Qualcomm board is unrelated.
 
-For future CI, reuse Mercury's independent jobs, digest-keyed compressed artifacts, early disk cleanup and separate signing. Benchmark Soong memory and checkout size before committing to hosted full builds. Never upload proprietary inputs to public caches.
+## Public build pipeline
+
+[Actions](https://github.com/Siddhj2206/pad-go/actions/workflows/check.yml) runs two independent jobs with read-only repository access. A failure in one leaves the other running. Pushes to main and manual runs retain the unsigned APK, SHA-256 and decoded resources for seven days. PRs run the same checks without uploading outputs. No stock archive, device data, private keys or downstream ROM binary is needed.
+
+* Run `bash scripts/check_overlay.sh` for a clean double compilation, byte comparison, SDK/manifest checks and verification of all resource values. CI caches only the SDK jar by the digest of its setup script and verifies the jar after restore.
+* Run `make test` and `python3 -m scripts.kernel_matrix` for the compatibility job. The pinned PixelOS kernel preprocessing tool generates the S and T 5.10 conditional fragments. Each XML file is checked against the Android 17 schema, then compared to the source conditions. Final assembly with assemble_vintf and the full checkvintf test require Android host tools and target inputs.
+* Set the manual measure input to benchmark disk reclamation on a disposable hosted VM. The [initial run](https://github.com/Siddhj2206/pad-go/actions/runs/50994030266) measured 4 CPUs, 15 GiB RAM and 84.8 GiB available before cleanup, 106.0 GiB after. Reclamation cost about 82 seconds. These numbers vary with runner image and hardware.
+
+Use disk reclamation only for jobs with a measured need. A normal [Android source build](https://source.android.com/docs/setup/start/requirements) exceeds this runner's resources. Parallel jobs have separate disks and memory. For a full build, keep a persistent source tree and Soong output directory on a suitable build host. Only consider remote artifact caching for independently reproducible components once measurements justify it. Keep release signing separate.
