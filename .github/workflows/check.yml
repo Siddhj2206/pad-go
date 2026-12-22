@@ -127,3 +127,16 @@ jobs:
           key: framework-res-${{ hashFiles('scripts/framework_resources.sh', 'scripts/monet.sh', 'upstream.json') }}
       - name: Build framework-res, relink display overlay and compile SystemUI resources
         run: /usr/bin/time -v bash scripts/framework_resources.sh
+      - name: Link PixelOS common and tablet resources with the Pad Go display configuration
+        run: bash scripts/tablet_resources.sh
+      - if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pixelos17-tablet-test
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            out/resources/tablet.apk
+            out/resources/tablet.ids
+            out/resources/tablet.sha256
