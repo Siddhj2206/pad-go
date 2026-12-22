@@ -23,4 +23,4 @@ local/resource-aapt2 link --manifest local/resource-source/core/res/AndroidManif
   "@$out/core.rsp" "$out/extra.zip" -R "$out/common.zip" -R "$out/tablet.zip" -R "$out/overlay.zip"
 unzip -tq "$out/tablet.apk"
 local/resource-aapt2 dump resources "$out/tablet.apk" | awk '$1=="resource" {print $3, $2}' >"$out/tablet.ids"
-(cd "$out" && sha256sum tablet.apk tablet.ids >tablet.sha256)
+(cd "$out" && sha256sum tablet.apk tablet.ids | tee tablet.sha256)

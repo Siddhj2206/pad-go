@@ -79,7 +79,11 @@ jobs:
           echo "Available bytes before=$before after=$after recovered=$((after-before))" | tee -a "$GITHUB_STEP_SUMMARY"
           df -h /
   policy:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.host }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -95,16 +99,26 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y flex bison m4
           fi
+          uname -m
+          nproc
+          free -h
+          df -h /
+          if [[ -c /dev/kvm ]]; then
+            ls -l /dev/kvm
+          else
+            echo "No /dev/kvm on this host"
+          fi
           bash scripts/policy_sources.sh
           /usr/bin/time -v bash scripts/policy_tools.sh
       - name: Compile arm64 user platform policy and compose mappings down to 31.0
         run: |
           /usr/bin/time -v bash scripts/platform_policy.sh
+          file local/host/selinux/secilc/secilc
           du -sh local/host out/policy
       - if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: pixelos17-platform-policy
+          name: pixelos17-platform-policy${{ runner.arch == 'ARM64' && '-arm64' || '' }}
           retention-days: 7
           if-no-files-found: error
           path: |
