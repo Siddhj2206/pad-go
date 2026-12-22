@@ -1,5 +1,7 @@
 # Goldfish only. No physical OPD2305 partitions or boot targets.
 BOARD_EMULATOR_DYNAMIC_PARTITIONS_SIZE := 6442450944
+# Goldfish selects Google mainline prebuilts unavailable in the public manifest.
+PRODUCT_MODULE_BUILD_FROM_SOURCE := true
 TARGET_SCREEN_WIDTH := 1720
 TARGET_SCREEN_HEIGHT := 2408
 TARGET_FACE_UNLOCK_SUPPORTED := false

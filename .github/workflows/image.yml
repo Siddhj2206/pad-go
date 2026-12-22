@@ -49,6 +49,17 @@ jobs:
           repo sync -c --nmu --no-tags --no-clone-bundle --retry-fetches=2 --fail-fast -j4
           repo manifest -r -o "$RUNNER_TEMP/revisions.xml"
           df -h .
+      - name: Reclaim disposable Git storage after recording source revisions
+        working-directory: ${{ runner.temp }}/android
+        run: |
+          test -s "$RUNNER_TEMP/revisions.xml"
+          test "$PWD" = "$RUNNER_TEMP/android"
+          # Retain the source files and the manifest. No further sync in this VM.
+          du -sh .repo/project-objects
+          rm -rf .repo/project-objects
+          sudo btrfs filesystem sync .
+          df -h .
+          free -h
       - name: Configure x86_64 PixelOS Wi-Fi tablet
         working-directory: ${{ runner.temp }}/android
         run: |
@@ -57,7 +68,7 @@ jobs:
           cp -r "$GITHUB_WORKSPACE/overlay" device/padgo/emulator/overlay
           source build/envsetup.sh
           lunch sdk_padgo_x86_64 cp4a userdebug
-          m -j3 nothing
+          m -j2 nothing
       - name: Compile and package emulator image
         working-directory: ${{ runner.temp }}/android
         run: |
