@@ -37,3 +37,22 @@ sense=packages/apps/ParanoidSense/Android.bp
 grep -Fq 'name: "ParanoidSense",' "$sense"
 sed -i '/^    name: "ParanoidSense",$/a\    enabled: false,' "$sense"
 grep -A1 'name: "ParanoidSense",' "$sense" | grep -Fq 'enabled: false,'
+
+# Goldfish still requests four standalone packages absent from this manifest.
+# Keep vulkan.ranchu and the GLES stack. Remove only exact package lines.
+sed -i -E '/^[[:space:]]+(WallpaperPicker|LargeScreenSettingsProviderOverlay)[[:space:]]+\\$/d' \
+    "$goldfish/product/tablet.mk"
+sed -i -E '/^[[:space:]]+(libGoldfishProfiler|libvulkan_enc)[[:space:]]+\\$/d' \
+    "$goldfish/product/generic.mk"
+
+# TurboAdapter_NoBatt links to an ARM64-only power statistics provider.
+# Drop the pair together without advertising Google Battery hardware.
+gms=vendor/pixel/gms/products/gms.mk
+grep -Fq '    libpowerstatshaldataprovider' "$gms"
+sed -i '/^# Include TurboAdapter without Google Battery support$/,/^endif$/d' "$gms"
+# The default adapter would otherwise return when NoBatt stops overriding it.
+common=vendor/pixel/gms/common/common-vendor.mk
+sed -i '/^    StorageManagerGoogle \\$/ { N; s/ \\\n    TurboAdapter$//; }' "$common"
+if grep -Eq '^[[:space:]]+(TurboAdapter(_NoBatt)?|libpowerstatshaldataprovider)([[:space:]]|$)' "$gms" "$common"; then
+    exit 1
+fi
