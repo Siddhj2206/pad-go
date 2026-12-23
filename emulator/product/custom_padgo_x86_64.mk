@@ -13,3 +13,13 @@ PRODUCT_NAME := custom_padgo_x86_64
 PRODUCT_DEVICE := emu64x
 PRODUCT_MODEL := Pad Go Emulator
 PRODUCT_CHARACTERISTICS := nosdcard,tablet
+
+# PixelOS Google replacements installed in Goldfish's generic system partition.
+# Keep the product boundary enforced for every other output.
+PRODUCT_ARTIFACT_PATH_REQUIREMENT_ALLOWED_LIST += \
+    system/apex/com.google.android.extservices.apex \
+    system/app/GoogleExtShared/GoogleExtShared.apk \
+    system/app/GooglePrintRecommendationService/GooglePrintRecommendationService.apk \
+    system/lib64/libtensorflowlite_jni.so \
+    system/priv-app/DocumentsUIGoogle/DocumentsUIGoogle.apk \
+    system/priv-app/TagGoogle/TagGoogle.apk

@@ -20,3 +20,13 @@ ifeq ($(TARGET_PRODUCT),custom_padgo_x86_64)
 TARGET_NO_KERNEL_OVERRIDE := true
 endif
 BOARD
+
+# Actions saves the pinned manifest before discarding Git objects. Reuse it
+# for Lineage's installed manifest, preserving the upstream exclusion filter.
+if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+    manifest_task=vendor/lineage/build/tasks/build-manifest_xml.mk
+    grep -Fq 'REPO_TRACE=0 python3 .repo/repo/repo manifest -o - -r | grep -Ev' "$manifest_task"
+    test -s "$RUNNER_TEMP/revisions.xml"
+    cp "$RUNNER_TEMP/revisions.xml" device/padgo/padgo_x86_64/revisions.xml
+    sed -i 's|REPO_TRACE=0 python3 \.repo/repo/repo manifest -o - -r|cat device/padgo/padgo_x86_64/revisions.xml|' "$manifest_task"
+fi
