@@ -6,7 +6,8 @@ test "$GITHUB_ACTIONS" = true
 group="/sys/fs/cgroup/padgo-$GITHUB_RUN_ID"
 sudo mkdir "$group"
 echo $((13*1024*1024*1024)) | sudo tee "$group/memory.max"
-sudo sysctl -w vm.swappiness=100
+echo $((10*1024*1024*1024)) | sudo tee "$group/memory.high"
+sudo sysctl -w vm.swappiness=160
 echo 1 | sudo tee "$group/memory.oom.group"
 report() {
   for stat in memory.peak memory.swap.peak memory.events; do
