@@ -11,7 +11,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     env:
-      GOMEMLIMIT: 12GiB
+      GOMEMLIMIT: 11GiB
+      SOONG_INCREMENTAL_ANALYSIS: "false"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -61,8 +62,19 @@ jobs:
           rm -rf .repo/project-objects
           sudo btrfs filesystem sync .
           df -h .
-          sudo btrfs filesystem mkswapfile --size 10G .repo/build.swap
-          sudo swapon .repo/build.swap
+          # Reclaim sparse loop extents before allocating swap on the host.
+          sudo fstrim -v .
+          available=$(df -Pm "$RUNNER_TEMP" | awk 'END{print $4}')
+          test "$available" -ge 15360
+          sudo btrfs filesystem resize -10G .
+          sudo fstrim -v .
+          swap="$RUNNER_TEMP/soong.swap"
+          sudo install -m 600 /dev/null "$swap"
+          sudo fallocate -l 10G "$swap"
+          sudo mkswap "$swap"
+          sudo swapon -p 50 "$swap"
+          swapon --show
+          df -h . "$RUNNER_TEMP"
           free -h
       - name: Configure x86_64 PixelOS Wi-Fi tablet
         working-directory: ${{ runner.temp }}/android

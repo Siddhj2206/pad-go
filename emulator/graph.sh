@@ -5,9 +5,8 @@ set -eo pipefail
 test "$GITHUB_ACTIONS" = true
 group="/sys/fs/cgroup/padgo-$GITHUB_RUN_ID"
 sudo mkdir "$group"
-echo $((13*1024*1024*1024)) | sudo tee "$group/memory.high"
-echo $((14*1024*1024*1024)) | sudo tee "$group/memory.max"
-sudo sysctl -w vm.swappiness=120
+echo $((12*1024*1024*1024)) | sudo tee "$group/memory.max"
+sudo sysctl -w vm.swappiness=100
 echo 1 | sudo tee "$group/memory.oom.group"
 report() {
   for stat in memory.peak memory.swap.peak memory.events; do
@@ -16,7 +15,9 @@ report() {
   free -h
   df -h .
 }
-trap report EXIT
+(while sleep 90; do report; done) &
+monitor=$!
+trap 'kill "$monitor" 2>/dev/null || true; report' EXIT
 (
   build_pid=$BASHPID
   echo "$build_pid" | sudo tee "$group/cgroup.procs" >/dev/null
