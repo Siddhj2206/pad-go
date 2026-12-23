@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     env:
-      GOMEMLIMIT: 11GiB
+      GOMEMLIMIT: 16GiB
       SOONG_INCREMENTAL_ANALYSIS: "false"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -73,6 +73,14 @@ jobs:
           sudo fallocate -l 10G "$swap"
           sudo mkswap "$swap"
           sudo swapon -p 50 "$swap"
+          # Prioritize compressed pages over disk when the VM has zram.
+          if ! sudo modprobe zram; then
+            sudo apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)" || echo "No extra modules available"
+          fi
+          if sudo modprobe zram && zdev=$(sudo zramctl --find --size 12G --algorithm zstd); then
+            sudo mkswap "$zdev"
+            sudo swapon -p 100 "$zdev"
+          fi
           swapon --show
           df -h . "$RUNNER_TEMP"
           free -h
@@ -84,7 +92,6 @@ jobs:
           lunch custom_padgo_x86_64 cp4a userdebug
           test "$CUSTOM_BUILD" = padgo_x86_64
       - name: Generate Ninja graph with Soong and Kati
-        timeout-minutes: 45
         working-directory: ${{ runner.temp }}/android
         run: bash "$GITHUB_WORKSPACE/emulator/graph.sh"
       - name: Compile and package emulator image
