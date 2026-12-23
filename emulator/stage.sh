@@ -30,3 +30,10 @@ if [[ ${GITHUB_ACTIONS:-} == true ]]; then
     cp "$RUNNER_TEMP/revisions.xml" device/padgo/padgo_x86_64/revisions.xml
     sed -i 's|REPO_TRACE=0 python3 \.repo/repo/repo manifest -o - -r|cat device/padgo/padgo_x86_64/revisions.xml|' "$manifest_task"
 fi
+
+# Face unlock is off in this product, but Kati checks every enabled app.
+# ParanoidSense ships its four native dependencies for ARM64 only.
+sense=packages/apps/ParanoidSense/Android.bp
+grep -Fq 'name: "ParanoidSense",' "$sense"
+sed -i '/^    name: "ParanoidSense",$/a\    enabled: false,' "$sense"
+grep -A1 'name: "ParanoidSense",' "$sense" | grep -Fq 'enabled: false,'
