@@ -107,7 +107,15 @@ jobs:
           git config --global user.email 'build@example.invalid'
           "$RUNNER_TEMP/repo" init -u https://github.com/PixelOS-AOSP/android_manifest.git -b seventeen-qpr2 --depth=1 --git-lfs --no-clone-bundle </dev/null
           "$RUNNER_TEMP/repo" list -a -p > "$RUNNER_TEMP/projects"
-          "$RUNNER_TEMP/repo" sync -c --nmu --no-tags --no-clone-bundle --optimized-fetch --prune --retry-fetches=2 --fail-fast -j16
+          # -j4 matches -j16 wall time (~22m) while avoiding googlesource 429 quota hits.
+          for attempt in 1 2 3; do
+            if "$RUNNER_TEMP/repo" sync -c --nmu --no-tags --no-clone-bundle --optimized-fetch --prune --retry-fetches=4 -j4; then
+              break
+            fi
+            if [[ "$attempt" -eq 3 ]]; then exit 1; fi
+            echo "::warning::repo sync attempt $attempt failed; backing off 60s before retry..."
+            sleep 60
+          done
           "$RUNNER_TEMP/repo" manifest -r -o "$RUNNER_TEMP/revisions.xml"
           du -sh .repo/project-objects
           rm -rf .repo/project-objects
@@ -247,7 +255,15 @@ jobs:
           "$RUNNER_TEMP/repo" init -u https://github.com/PixelOS-AOSP/android_manifest.git -b seventeen-qpr2 --depth=1 --git-lfs --no-clone-bundle </dev/null
           cp "$RUNNER_TEMP/revisions.xml" .repo/manifests/padgo-pinned.xml
           "$RUNNER_TEMP/repo" list -a -p > "$RUNNER_TEMP/projects"
-          "$RUNNER_TEMP/repo" sync -m padgo-pinned.xml -c --nmu --no-tags --no-clone-bundle --optimized-fetch --prune --retry-fetches=2 --fail-fast -j16
+          # -j4 avoids android.googlesource.com anonymous HTTP 429 rate limits.
+          for attempt in 1 2 3; do
+            if "$RUNNER_TEMP/repo" sync -m padgo-pinned.xml -c --nmu --no-tags --no-clone-bundle --optimized-fetch --prune --retry-fetches=4 -j4; then
+              break
+            fi
+            if [[ "$attempt" -eq 3 ]]; then exit 1; fi
+            echo "::warning::repo sync attempt $attempt failed; backing off 60s before retry..."
+            sleep 60
+          done
           rm -rf .repo/project-objects
           sudo btrfs filesystem sync .
           sudo fstrim -v .

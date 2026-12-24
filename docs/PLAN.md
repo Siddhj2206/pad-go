@@ -109,3 +109,62 @@ Per PixelOS's official docs (`blog.pixelos.net/docs/maintainers/device-requireme
 - **PixelOS's official fast-build recipe (for a 64 GiB build host):**
   - Android 17 QPR2 defaults to **Siso** with built-in REAPI remote caching: `USE_CCACHE=1`, `USE_RBE=true`, `USE_RBEPROXY=false`, `RBE_service=127.0.0.1:9092` (`bazel-remote` capped at 125 GiB) + optional `KERNEL_CACHE_DIR` / `GOMEMLIMIT=46GiB` + `TARGET_CPU_VARIANT := generic` (keeping real microarchitecture in `TARGET_CPU_VARIANT_RUNTIME`).
 
+## 8. Verified Online Research (2026-12-24)
+
+- **Newest official `OPD2305` firmware:** **OxygenOS `14.0.0.3101`** (IN/EU rollout, November 2026 Android security patch; `community.oneplus.com/thread/2256784963510730761`). Original Pad Go did **not** get OxygenOS 15 or 16 (those are Pad Go 2 / Pad Lite). Matches `stock-lock.json` in this repo.
+- **Official OnePlus OSS kernel source EXISTS:** [`OnePlusOSS/android_kernel_oneplus_mt6789`](https://github.com/OnePlusOSS/android_kernel_oneplus_mt6789)
+  - Branch `oneplus/mt6789_u_14.0.0_onepluspad_go` (synced through `OPD2304_14.0.0.809(EX01)` / `OPD2305_14.0.0.809(EX01)`, commit `a219842cac`, 2024-12-12 — behind `3101`, still the official GPL source base).
+  - `arch/arm64/configs/gki_defconfig` already has **`CONFIG_PSI=y`**, `CONFIG_CGROUP_BPF=y`, `CONFIG_BPF_SYSCALL=y`, `CONFIG_BPF_JIT=y`, `CONFIG_BPF_JIT_ALWAYS_ON=y` (meets QPR2 `lmkd` PSI requirement!).
+  - Branch `oneplus/mt6789_b_16.0_pad_lite` (2026-03-17, `OPD2480/OPD2481_16.0.3.501`) exists as a newer MT6789 OnePlus kernel reference (do not transplant donor blobs).
+- **Existing `OPD2304` (LTE twin) bring-up workspace:** [`AmsterTram/opd2304-bringup`](https://github.com/AmsterTram/opd2304-bringup) — confirms `ro.product.device = OP5DA6L1`, `fastboot product = k6789v1_64`, `slot-count = 2`, `ro.boot.dynamic_partitions = true`, `ro.treble.enabled = true`.
+- **Other MT6789 Android 17 / PixelOS 17 references (read-only pattern reference only, no donor blobs):**
+  - [`riza220201/itel_rs4_PixelOS`](https://github.com/riza220201/itel_rs4_PixelOS) / `device_itel_S666LN` (note: uses 6.12 kernel + AIDL Bluetooth audio, not `5.10` + HIDL 2.1).
+  - [`osquera/lineageos_unihertz_jellystar`](https://github.com/osquera/lineageos_unihertz_jellystar) (LineageOS 24.0 / A17 on MT6789).
+  - [`iasnezhkov/android_device_ikko_mindone`](https://github.com/iasnezhkov/android_device_ikko_mindone) (A17 on MT6789 / 6.18 GKI).
+- **No public official `OPD2305` device tree exists yet** — this repo is currently the only public `OPD2305` Android 17 porting repo on GitHub.
+
+## 9. Read-only `adb` Evidence Checklist (for Laptop Session)
+
+Before unlocking or flashing anything, collect exact live facts from the tablet into a dated local folder (never commit serial numbers):
+
+```bash
+adb devices
+adb shell getprop > getprop-opd2305.txt
+adb shell ls -l /dev/block/by-name > by-name.txt
+adb shell cat /proc/mounts > proc-mounts.txt
+adb shell cat /proc/partitions > proc-partitions.txt
+adb shell getprop ro.build.display.id
+adb shell getprop ro.build.fingerprint
+adb shell getprop ro.product.device
+adb shell getprop ro.boot.slot_suffix
+adb shell getprop ro.boot.dynamic_partitions
+adb shell uname -r
+```
+
+And in bootloader (`adb reboot bootloader`):
+
+```bash
+fastboot devices
+fastboot getvar product
+fastboot getvar current-slot
+fastboot getvar slot-count
+fastboot getvar is-userspace
+fastboot getvar unlocked
+```
+
+Verify the exact firmware string (`OPD2305_14.0.0.3101` or newer) and keep the matching full official OTA (`payload.bin` extracted + SHA-256 verified) before any flashing.
+
+## 10. Long-Term Roadmap: Linux ARM Tablet / Desktop / Dev Machine
+
+The `OPD2305` hardware (Helio G99 / MT6789: 2×A76 + 6×A55, 8 GiB RAM, 11.35" 2408×1720 7:5 90 Hz display) is a strong fit for a portable ARM64 dev machine. Three realistic stages:
+
+1. **Stage 1 — Immediate (zero kernel risk):** Run Arch/Debian/Ubuntu via Termux + `proot-distro` (plus VS Code/neovim/ssh/tmux/XFCE or Wayland viewer) to validate workflows right away.
+2. **Stage 2 — Full-speed native containers (best daily-driver balance):** Build the official `OnePlusOSS` 5.10 kernel (or later MT6789 GKI 6.12/6.18 bring-up) with container options enabled (namespaces, cgroup v2, overlayfs, veth, SYSVIPC) for **Droidspaces** — real systemd + Docker while keeping Android's hardware drivers (Wi-Fi, display, AW883xx speakers, battery, suspend). *Note: keep any container/root kernel experiments on a separate branch/build from official PixelOS builds (PixelOS forbids rootkits in device/kernel trees).*
+3. **Stage 3 — Native mainline Linux (experimental, active upstream momentum in late 2026):**
+   - [`wolf109909/zinwa-q25-linux`](https://github.com/wolf109909/zinwa-q25-linux) already boots **mainline Linux 7.3.3 + Arch Linux ARM + Phosh** on MT6789 (with board DT + drivers ported from vendor 5.10).
+   - Upstream `phone-devel` (Nov 2026) is actively merging MT6789 core bits (e.g., `soc: mediatek: pwrap: Add MT6789 support`).
+   - [`iasnezhkov/android_device_ikko_mindone`](https://github.com/iasnezhkov/android_device_ikko_mindone) proves MT6789 also runs **Linux 6.18 GKI** with source-built Kleaf modules — a great intermediate stepping stone toward mainline DT + Panfrost!
+   - Key `OPD2305`-specific pieces needed for mainline later: exact display panel DTS/init sequence (1720×2408 90 Hz), touch controller, AW883xx quad-speaker amp, MT6789 Wi-Fi/BT, charging/fuel gauge, and suspend/resume.
+
+
+
