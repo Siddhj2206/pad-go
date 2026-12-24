@@ -4,9 +4,12 @@
 set -eo pipefail
 test "$GITHUB_ACTIONS" = true
 group="/sys/fs/cgroup/padgo-$GITHUB_RUN_ID"
-sudo mkdir "$group"
+sudo mkdir -p "$group"
+# Keep GOMEMLIMIT (9GiB in workflow env) below memory.high (11GiB) so Go's GC
+# reclaims heap proactively instead of triggering hundreds of thousands of
+# kernel memory.high throttle stalls (565k observed in run 51476532632).
 echo $((13*1024*1024*1024)) | sudo tee "$group/memory.max"
-echo $((10*1024*1024*1024)) | sudo tee "$group/memory.high"
+echo $((11*1024*1024*1024)) | sudo tee "$group/memory.high"
 sudo sysctl -w vm.swappiness=160
 echo 1 | sudo tee "$group/memory.oom.group"
 report() {
@@ -27,5 +30,6 @@ trap 'kill "$monitor" 2>/dev/null || true; report' EXIT
   # shellcheck disable=SC1091
   source build/envsetup.sh
   lunch custom_padgo_x86_64 cp4a userdebug
+  unset ANDROID_JAVA_HOME
   m -j2 nothing
 )

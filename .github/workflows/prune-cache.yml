@@ -1,0 +1,83 @@
+name: Prune GHCR build cache
+
+# Lists (and optionally deletes) stale pad-go-build-cache package versions.
+# Modeled on projectsolstice/mercury's prune-bst-cache.yml.
+# Deletion requires secrets.CACHE_CLEANUP_TOKEN (classic PAT with package delete).
+
+on:
+  workflow_dispatch:
+    inputs:
+      keep_key:
+        description: Active cache_key to keep (all tags containing this key are preserved)
+        type: string
+        default: ''
+      delete:
+        description: Delete stale package versions (otherwise dry-run report only)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: prune-padgo-cache
+  cancel-in-progress: false
+
+jobs:
+  prune:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: List GHCR build cache tags
+        env:
+          CACHE_REPO: ghcr.io/${{ github.repository }}-build-cache
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ github.token }}
+          KEEP_KEY: ${{ inputs.keep_key }}
+        run: |
+          repo_lc=$(printf '%s' "$CACHE_REPO" | tr '[:upper:]' '[:lower:]')
+          export CACHE_REPO="$repo_lc"
+          python3 scripts/ghcr_cache.py list > "$RUNNER_TEMP/tags.txt" || true
+          echo "### GHCR cache tags" >> "$GITHUB_STEP_SUMMARY"
+          wc -l "$RUNNER_TEMP/tags.txt" | tee -a "$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP/tags.txt"
+          if [[ -n "$KEEP_KEY" ]]; then
+            echo "Preserving tags matching: $KEEP_KEY"
+            grep -Fv -- "$KEEP_KEY" "$RUNNER_TEMP/tags.txt" || true
+          fi
+      - name: Delete stale package versions
+        if: inputs.delete
+        env:
+          GH_TOKEN: ${{ secrets.CACHE_CLEANUP_TOKEN }}
+          KEEP_KEY: ${{ inputs.keep_key }}
+        run: |
+          if [[ -z "${GH_TOKEN:-}" ]]; then
+            echo "::error::secrets.CACHE_CLEANUP_TOKEN is not configured; cannot delete GHCR versions."
+            exit 1
+          fi
+          owner=$(printf '%s' "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')
+          repo_name=$(printf '%s' "${GITHUB_REPOSITORY#*/}" | tr '[:upper:]' '[:lower:]')
+          pkg="${repo_name}-build-cache"
+          gh api --paginate "users/${owner}/packages/container/${pkg}/versions" \
+            --jq '.[] | {id, tags: (.metadata.container.tags // [])}' |
+            python3 - "$owner" "$pkg" "$KEEP_KEY" <<'PY'
+          import json, os, subprocess, sys
+          owner, pkg, keep = sys.argv[1], sys.argv[2], sys.argv[3]
+          for line in sys.stdin:
+              line = line.strip()
+              if not line:
+                  continue
+              obj = json.loads(line)
+              tags = obj["tags"]
+              if keep and any(keep in t for t in tags):
+                  print("KEEP", obj["id"], tags)
+                  continue
+              print("DELETE", obj["id"], tags)
+              subprocess.run(
+                  ["gh", "api", "-X", "DELETE", f"users/{owner}/packages/container/{pkg}/versions/{obj['id']}"],
+                  check=True,
+              )
+          PY

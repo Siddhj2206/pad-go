@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+# Time-budgeted Android build step with incremental GHCR checkpointing,
+# modeled on projectsolstice/mercury's bst-build action.
+#
+# Usage:
+#   CACHE_KEY=<key> TARGET=emu_img_zip BUDGET_MINUTES=240 JOBS=4 \
+#     bash emulator/build_checkpoint.sh
+#
+# Outputs (when GITHUB_OUTPUT is set):
+#   timed_out=true|false
+#   checkpoint_tag=<tag>  (only when a checkpoint was pushed)
+set -euo pipefail
+
+: "${CACHE_KEY:?CACHE_KEY is required}"
+: "${CACHE_REPO:?CACHE_REPO is required}"
+: "${GITHUB_WORKSPACE:?GITHUB_WORKSPACE is required}"
+
+TARGET="${TARGET:-emu_img_zip}"
+BUDGET_MINUTES="${BUDGET_MINUTES:-240}"
+JOBS="${JOBS:-4}"
+CACHE_PUSH="${CACHE_PUSH:-0}"
+SLICE_NAME="${SLICE_NAME:-full}"
+INDEX_TAG="index-${CACHE_KEY}"
+GRAPH_TAG="graph-${CACHE_KEY}"
+TMP_DIR="${RUNNER_TEMP:-/tmp}/padgo-cache"
+mkdir -p "$TMP_DIR"
+
+cache_cli() {
+  python3 "$GITHUB_WORKSPACE/scripts/ghcr_cache.py" "$@"
+}
+
+# Restores a cached zstd tarball into the current workspace, touching extracted
+# files (-m) so Ninja/Siso treats cached outputs as strictly newer than the
+# freshly synced source checkout.
+restore_pack() {
+  local tag="$1"
+  local archive="$TMP_DIR/${tag}.tar.zst"
+  echo "::group::Restore cache pack ${tag}"
+  cache_cli pull "$tag" "$archive"
+  tar -m --use-compress-program="zstd -d -T0" -xf "$archive"
+  rm -f "$archive"
+  echo "::endgroup::"
+}
+
+if [[ "${RESTORE_CACHE:-1}" == "1" ]]; then
+  restore_pack "$GRAPH_TAG"
+  index_json="$TMP_DIR/${INDEX_TAG}.json"
+  cache_cli get-index "$INDEX_TAG" "$index_json"
+  mapfile -t packs < <(python3 - "$index_json" <<'PY'
+import json, sys
+from pathlib import Path
+data = json.loads(Path(sys.argv[1]).read_text())
+for tag in data.get("packs", []):
+    print(tag)
+PY
+)
+  for pack in "${packs[@]}"; do
+    [[ -n "$pack" ]] || continue
+    restore_pack "$pack"
+  done
+  echo "Restored graph + ${#packs[@]} checkpoint pack(s)."
+fi
+
+marker="${RUNNER_TEMP:-/tmp}/padgo-compile.marker"
+touch "$marker"
+
+start_ts=$(date +%s)
+status=0
+set +e
+(
+  # shellcheck disable=SC1091
+  source build/envsetup.sh
+  lunch custom_padgo_x86_64 cp4a userdebug
+  unset ANDROID_JAVA_HOME
+  timeout --kill-after=2m "${BUDGET_MINUTES}m" \
+    build/soong/soong_ui.bash --make-mode -j"$JOBS" "$TARGET"
+)
+status=$?
+set -e
+elapsed=$(( $(date +%s) - start_ts ))
+
+if [[ "$status" -eq 0 ]]; then
+  echo "Build succeeded in ${elapsed}s."
+  if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+    echo "timed_out=false" >> "$GITHUB_OUTPUT"
+  fi
+  exit 0
+fi
+
+if [[ "$status" -eq 124 || ( "$status" -eq 137 && "$elapsed" -ge $(( BUDGET_MINUTES * 60 )) ) ]]; then
+  echo "::warning::Build hit ${BUDGET_MINUTES}m budget after ${elapsed}s; banking incremental checkpoint."
+  if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+    echo "timed_out=true" >> "$GITHUB_OUTPUT"
+  fi
+  if [[ "$CACHE_PUSH" != "1" ]]; then
+    echo "CACHE_PUSH!=1; skipping checkpoint upload."
+    exit 0
+  fi
+
+  raw_list="$TMP_DIR/new-files-raw.nul"
+  list_file="$TMP_DIR/new-files.nul"
+  # Capture only files and symlinks built during this run plus Ninja/Siso logs.
+  find out \( -type f -o -type l \) -newer "$marker" \
+    ! -name '*.lock' \
+    ! -name '*.tmp' \
+    ! -name 'soong_ui.log*' \
+    ! -name 'verbose.log*' \
+    ! -name 'build.trace*' \
+    -print0 > "$raw_list"
+
+  for meta in out/.ninja_log out/.ninja_deps out/soong/.ninja_log out/soong/.ninja_deps; do
+    if [[ -f "$meta" ]]; then
+      printf '%s\0' "$meta" >> "$raw_list"
+    fi
+  done
+  sort -zu "$raw_list" > "$list_file"
+  rm -f "$raw_list"
+
+  file_count=$(tr -cd '\0' < "$list_file" | wc -c)
+  if [[ "$file_count" -eq 0 ]]; then
+    echo "No new output files produced; nothing to checkpoint."
+    exit 0
+  fi
+
+  ckpt_tag="ckpt-${CACHE_KEY}-${SLICE_NAME}-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}"
+  archive="$TMP_DIR/${ckpt_tag}.tar.zst"
+  echo "Packing ${file_count} new/updated output file(s) into ${ckpt_tag}..."
+  df -h . "$TMP_DIR"
+  tar --null --files-from="$list_file" -cf - | zstd -T0 -1 -o "$archive"
+  ls -lh "$archive"
+  cache_cli push "$ckpt_tag" "$archive" \
+    --annotation "io.padgo.kind=checkpoint" \
+    --annotation "io.padgo.slice=${SLICE_NAME}" \
+    --annotation "io.padgo.files=${file_count}"
+  rm -f "$archive" "$list_file"
+  cache_cli append-index "$INDEX_TAG" "$ckpt_tag"
+  if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+    echo "checkpoint_tag=${ckpt_tag}" >> "$GITHUB_OUTPUT"
+  fi
+  exit 0
+fi
+
+echo "::error::Build failed with exit code ${status} after ${elapsed}s."
+exit "$status"
