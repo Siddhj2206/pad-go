@@ -514,6 +514,59 @@ def pull_pack(reg: Registry, tag: str, dest_path: Path, *, workers: int = 4) -> 
     return written
 
 
+def pull_stream_pack(
+    reg: Registry,
+    tag: str,
+    out_stream,
+    *,
+    temp_dir: Path | None = None,
+) -> int:
+    """Download and verify layers sequentially with 1-chunk prefetch into out_stream.
+
+    Avoids holding both the full compressed pack (e.g. 16+ GiB) and its
+    extracted contents on disk at the same time while keeping per-layer SHA-256
+    verification and HTTP retry safety intact.
+    """
+    manifest = reg.get_manifest(tag)
+    if manifest is None:
+        raise RegistryError(f"pack tag not found: {tag}")
+    layers = manifest.get("layers") or []
+    if not layers:
+        raise RegistryError(f"pack tag has no layers: {tag}")
+
+    written = 0
+    parent_dir = str(temp_dir) if temp_dir is not None else None
+    with tempfile.TemporaryDirectory(prefix=".padgo-stream-", dir=parent_dir) as td:
+        tmp_root = Path(td)
+
+        def _fetch(i: int) -> Path:
+            dest = tmp_root / f"part-{i:04d}"
+            reg.download_blob_file(layers[i]["digest"], dest)
+            return dest
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(_fetch, 0)
+            for i in range(len(layers)):
+                part = pending.result()
+                pending = pool.submit(_fetch, i + 1) if i + 1 < len(layers) else None
+                try:
+                    with part.open("rb") as inp:
+                        while True:
+                            buf = inp.read(IO_CHUNK)
+                            if not buf:
+                                break
+                            out_stream.write(buf)
+                            written += len(buf)
+                    out_stream.flush()
+                finally:
+                    part.unlink(missing_ok=True)
+
+    expected = int((manifest.get("annotations") or {}).get("io.padgo.total.size", written))
+    if written != expected:
+        raise RegistryError(f"streamed size mismatch for {tag}: {written} != {expected}")
+    return written
+
+
 def get_index(reg: Registry, tag: str) -> dict:
     manifest = reg.get_manifest(tag)
     if manifest is None:
@@ -584,6 +637,9 @@ def main(argv: list[str] | None = None) -> int:
     p_pull.add_argument("tag")
     p_pull.add_argument("dest", type=Path)
 
+    p_pull_stream = sub.add_parser("pull-stream")
+    p_pull_stream.add_argument("tag")
+
     p_get_idx = sub.add_parser("get-index")
     p_get_idx.add_argument("tag")
     p_get_idx.add_argument("dest", type=Path)
@@ -630,6 +686,15 @@ def main(argv: list[str] | None = None) -> int:
         reg = _env_registry(force_read_only=True)
         size = pull_pack(reg, args.tag, args.dest, workers=workers)
         print(f"pulled {args.tag}: {size} bytes -> {args.dest}")
+        return 0
+    if args.cmd == "pull-stream":
+        reg = _env_registry(force_read_only=True)
+        tmp_env = os.environ.get("RUNNER_TEMP", "").strip()
+        temp_dir = Path(tmp_env) / "padgo-cache" if tmp_env else None
+        if temp_dir is not None:
+            temp_dir.mkdir(parents=True, exist_ok=True)
+        size = pull_stream_pack(reg, args.tag, sys.stdout.buffer, temp_dir=temp_dir)
+        print(f"streamed {args.tag}: {size} bytes", file=sys.stderr)
         return 0
     if args.cmd == "get-index":
         reg = _env_registry(force_read_only=True)

@@ -1,5 +1,6 @@
 import hashlib
 import http.server
+import io
 import json
 import re
 import tempfile
@@ -13,6 +14,7 @@ from scripts.ghcr_cache import (
     RegistryError,
     get_index,
     pull_pack,
+    pull_stream_pack,
     push_pack,
     put_index,
 )
@@ -229,6 +231,10 @@ class GHCRCacheTests(unittest.TestCase):
             written = pull_pack(reader, "graph-abc", dst, workers=3)
             self.assertEqual(written, len(payload))
             self.assertEqual(dst.read_bytes(), payload)
+            stream_buf = io.BytesIO()
+            streamed = pull_stream_pack(reader, "graph-abc", stream_buf, temp_dir=Path(td))
+            self.assertEqual(streamed, len(payload))
+            self.assertEqual(stream_buf.getvalue(), payload)
             # Cross-host redirect must never leak Authorization header.
             self.assertTrue(self.srv.blob_auth_seen)
             self.assertTrue(all(h is None for h in self.srv.blob_auth_seen))

@@ -212,6 +212,8 @@ jobs:
             rm -rf /opt/ghc &
             rm -rf /usr/local/share/powershell &
             rm -rf /usr/lib/swift &
+            rm -rf /opt/hostedtoolcache/CodeQL &
+            rm -rf /usr/local/share/chromium &
             wait
             docker image prune -af 2>/dev/null || true
           ' </dev/null >/dev/null 2>&1 &
@@ -230,8 +232,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/android"
           free_mb=$(df -Pm "$RUNNER_TEMP" | awk 'END{print $4}')
           truncate -s "$((free_mb-6144))M" "$RUNNER_TEMP/disk"
-          mkfs.btrfs -q "$RUNNER_TEMP/disk"
-          # Keep zstd:3 during repo sync so checkout fits inside the loop disk.
+          # Disposable CI loopback: -m single saves ~3-4 GiB vs default DUP metadata.
+          mkfs.btrfs -m single -q "$RUNNER_TEMP/disk"
+          # Keep compress-force=zstd:3 through build so out/ fits comfortably in 101G.
           sudo mount -o loop,compress-force=zstd:3,noatime "$RUNNER_TEMP/disk" "$RUNNER_TEMP/android"
           sudo chown "$USER" "$RUNNER_TEMP/android"
           # Enable zram swap without carving 10G off the workspace loopback disk.
@@ -242,7 +245,7 @@ jobs:
             sudo mkswap "$zdev"
             sudo swapon -p 100 "$zdev"
           fi
-          df -h "$RUNNER_TEMP/android"
+          df -h "$RUNNER_TEMP/android" "$RUNNER_TEMP"
       - name: Sync pinned PixelOS sources
         working-directory: ${{ runner.temp }}/android
         run: |
@@ -264,14 +267,15 @@ jobs:
             echo "::warning::repo sync attempt $attempt failed; backing off 60s before retry..."
             sleep 60
           done
-          rm -rf .repo/project-objects
+          bash "$GITHUB_WORKSPACE/emulator/stage.sh"
+          # stage.sh replaces build-manifest_xml.mk's repo call with revisions.xml,
+          # so .repo/ is completely unused during compilation.
+          du -sh .repo || true
+          rm -rf .repo
           sudo btrfs filesystem sync .
           sudo fstrim -v .
-          # Existing source stays zstd:3; new out/ writes use lighter zstd:1.
-          sudo mount -o remount,compress=zstd:1,noatime "$RUNNER_TEMP/android"
           df -h .
           sudo btrfs filesystem usage . || true
-          bash "$GITHUB_WORKSPACE/emulator/stage.sh"
       - name: Compile with GHCR checkpointing
         id: compile
         working-directory: ${{ runner.temp }}/android

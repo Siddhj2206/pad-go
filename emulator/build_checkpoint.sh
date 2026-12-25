@@ -29,16 +29,15 @@ cache_cli() {
   python3 "$GITHUB_WORKSPACE/scripts/ghcr_cache.py" "$@"
 }
 
-# Restores a cached zstd tarball into the current workspace, touching extracted
-# files (-m) so Ninja/Siso treats cached outputs as strictly newer than the
-# freshly synced source checkout.
+# Restores a cached zstd tarball by streaming verified layers straight into tar
+# (<=1 GiB peak temp disk vs. holding the full 16+ GiB archive), touching
+# extracted files (-m) so Ninja/Siso treats cached outputs as strictly newer
+# than the freshly synced source checkout.
 restore_pack() {
   local tag="$1"
-  local archive="$TMP_DIR/${tag}.tar.zst"
   echo "::group::Restore cache pack ${tag}"
-  cache_cli pull "$tag" "$archive"
-  tar -m --use-compress-program="zstd -d -T0" -xf "$archive"
-  rm -f "$archive"
+  cache_cli pull-stream "$tag" | tar -m --use-compress-program="zstd -d -T0" -xf -
+  df -h . "$TMP_DIR"
   echo "::endgroup::"
 }
 
@@ -59,6 +58,7 @@ PY
     restore_pack "$pack"
   done
   echo "Restored graph + ${#packs[@]} checkpoint pack(s)."
+  du -sh out || true
 fi
 
 marker="${RUNNER_TEMP:-/tmp}/padgo-compile.marker"
