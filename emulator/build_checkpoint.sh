@@ -72,8 +72,25 @@ set +e
   source build/envsetup.sh
   lunch custom_padgo_x86_64 cp4a userdebug
   unset ANDROID_JAVA_HOME
-  timeout --kill-after=2m "${BUDGET_MINUTES}m" \
-    build/soong/soong_ui.bash --make-mode -j"$JOBS" "$TARGET"
+  ninja_bin="prebuilts/build-tools/linux-x86/bin/ninja"
+  combined="out/combined-custom_padgo_x86_64.ninja"
+  kati_env="out/env-custom_padgo_x86_64.sh"
+  if [[ "${SKIP_SOONG_REGEN:-1}" == "1" && -x "$ninja_bin" && -f "$combined" ]]; then
+    echo "Running ninja directly on ${combined} (skipping ckati/soong mtime regen)."
+    if [[ -f "$kati_env" ]]; then
+      # shellcheck disable=SC1090
+      source "$kati_env"
+    fi
+    timeout --kill-after=2m "${BUDGET_MINUTES}m" \
+      "$ninja_bin" -f "$combined" \
+        -d keepdepfile -d keeprsp -d stats \
+        -o usesphonyoutputs=yes \
+        -w dupbuild=err -w missingdepfile=err \
+        -j"$JOBS" "$TARGET"
+  else
+    timeout --kill-after=2m "${BUDGET_MINUTES}m" \
+      build/soong/soong_ui.bash --make-mode -j"$JOBS" "$TARGET"
+  fi
 )
 status=$?
 set -e
