@@ -30,18 +30,21 @@ cache_cli() {
 }
 
 # Restores a cached zstd tarball by streaming verified layers straight into tar
-# (<=1 GiB peak temp disk vs. holding the full 16+ GiB archive), touching
-# extracted files (-m) so Ninja/Siso treats cached outputs as strictly newer
-# than the freshly synced source checkout.
+# (<=1 GiB peak temp disk vs. holding the full 16+ GiB archive). Exact archived
+# mtimes are preserved (NO -m!) because synced sources are clamped to 2020-01-01
+# beforehand so Ninja's .ninja_deps/.ninja_log timestamps stay valid.
 restore_pack() {
   local tag="$1"
   echo "::group::Restore cache pack ${tag}"
-  cache_cli pull-stream "$tag" | tar -m --use-compress-program="zstd -d -T0" -xf -
+  cache_cli pull-stream "$tag" | tar --use-compress-program="zstd -d -T0" -xf -
   df -h . "$TMP_DIR"
   echo "::endgroup::"
 }
 
 if [[ "${RESTORE_CACHE:-1}" == "1" ]]; then
+  echo "::group::Clamp source timestamps to 2020-01-01 UTC"
+  python3 "$GITHUB_WORKSPACE/emulator/sync_ninja_mtime.py" clamp-sources .
+  echo "::endgroup::"
   restore_pack "$GRAPH_TAG"
   index_json="$TMP_DIR/${INDEX_TAG}.json"
   cache_cli get-index "$INDEX_TAG" "$index_json"
@@ -59,6 +62,9 @@ PY
   done
   echo "Restored graph + ${#packs[@]} checkpoint pack(s)."
   du -sh out || true
+  if [[ -f out/.ninja_deps ]]; then
+    python3 "$GITHUB_WORKSPACE/emulator/sync_ninja_mtime.py" sync-deps . out/.ninja_deps || true
+  fi
 fi
 
 marker="${RUNNER_TEMP:-/tmp}/padgo-compile.marker"
@@ -84,6 +90,9 @@ set +e
     # Soong/Kati commands reference $OUT_DIR literally (e.g. header-abi-dumper).
     export OUT_DIR="${OUT_DIR:-out}"
     echo "OUT_DIR=${OUT_DIR} ANDROID_BUILD_TOP=${ANDROID_BUILD_TOP:-} TARGET_PRODUCT=${TARGET_PRODUCT:-}"
+    echo "::group::Ninja dry-run explain sample"
+    timeout 60s "$ninja_bin" -f "$combined" -n -d explain -o usesphonyoutputs=yes "$TARGET" 2>&1 | head -n 60 || true
+    echo "::endgroup::"
     timeout --kill-after=2m "${BUDGET_MINUTES}m" \
       "$ninja_bin" -f "$combined" \
         -d keepdepfile -d keeprsp -d stats \
@@ -146,7 +155,8 @@ if [[ "$status" -eq 124 || ( "$status" -eq 137 && "$elapsed" -ge $(( BUDGET_MINU
   archive="$TMP_DIR/${ckpt_tag}.tar.zst"
   echo "Packing ${file_count} new/updated output file(s) into ${ckpt_tag}..."
   df -h . "$TMP_DIR"
-  tar --null --files-from="$list_file" -cf - | zstd -T0 -1 -o "$archive"
+  # Use POSIX pax format to preserve full nanosecond mtimes for Ninja .ninja_deps.
+  tar --format=posix --null --files-from="$list_file" -cf - | zstd -T0 -1 -o "$archive"
   ls -lh "$archive"
   cache_cli push "$ckpt_tag" "$archive" \
     --annotation "io.padgo.kind=checkpoint" \

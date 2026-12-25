@@ -17,6 +17,7 @@ du -sh out || true
 df -h . "$TMP_DIR"
 echo "Packing out/ graph state into ${GRAPH_TAG}..."
 tar \
+  --format=posix \
   --exclude='*.lock' \
   --exclude='*.tmp' \
   --exclude='out/soong_ui.log*' \
