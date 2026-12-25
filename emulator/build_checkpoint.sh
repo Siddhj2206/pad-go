@@ -65,10 +65,85 @@ PY
   if [[ -f out/.ninja_deps ]]; then
     python3 "$GITHUB_WORKSPACE/emulator/sync_ninja_mtime.py" sync-deps . out/.ninja_deps || true
   fi
+  # Fix PixelOS duplicate ro.custom.device (emu64x vs padgo_x86_64) inside the
+  # cached graph without changing product_config.json's mtime.
+  pc_json="out/soong/.intermediates/build/soong/product_config/product_config.json"
+  if [[ -f "$pc_json" ]]; then
+    python3 - "$pc_json" <<'PY'
+import json, os, sys
+from pathlib import Path
+p = Path(sys.argv[1])
+st = p.stat()
+data = json.loads(p.read_text())
+removed = 0
+for key in ("PRODUCT_PRODUCT_PROPERTIES", "ADDITIONAL_PRODUCT_PROPERTIES"):
+    props = data.get(key)
+    if isinstance(props, list):
+        filtered = [x for x in props if not (isinstance(x, str) and x.startswith("ro.custom.device="))]
+        removed += len(props) - len(filtered)
+        data[key] = filtered
+if removed:
+    tmp = p.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data))
+    os.utime(tmp, ns=(st.st_atime_ns, st.st_mtime_ns))
+    tmp.replace(p)
+    print(f"Removed {removed} duplicate ro.custom.device assignment(s) from {p} (mtime preserved).")
+PY
+  fi
 fi
 
 marker="${RUNNER_TEMP:-/tmp}/padgo-compile.marker"
 touch "$marker"
+
+save_checkpoint() {
+  if [[ "$CACHE_PUSH" != "1" ]]; then
+    echo "CACHE_PUSH!=1; skipping checkpoint upload."
+    return 0
+  fi
+
+  local raw_list="$TMP_DIR/new-files-raw.nul"
+  local list_file="$TMP_DIR/new-files.nul"
+  # Capture only files and symlinks built during this run plus Ninja/Siso logs.
+  find out \( -type f -o -type l \) -newer "$marker" \
+    ! -name '*.lock' \
+    ! -name '*.tmp' \
+    ! -name 'soong_ui.log*' \
+    ! -name 'verbose.log*' \
+    ! -name 'build.trace*' \
+    -print0 > "$raw_list"
+
+  for meta in out/.ninja_log out/.ninja_deps out/soong/.ninja_log out/soong/.ninja_deps; do
+    if [[ -f "$meta" ]]; then
+      printf '%s\0' "$meta" >> "$raw_list"
+    fi
+  done
+  sort -zu "$raw_list" > "$list_file"
+  rm -f "$raw_list"
+
+  local file_count
+  file_count=$(tr -cd '\0' < "$list_file" | wc -c)
+  if [[ "$file_count" -eq 0 ]]; then
+    echo "No new output files produced; nothing to checkpoint."
+    return 0
+  fi
+
+  local ckpt_tag="ckpt-${CACHE_KEY}-${SLICE_NAME}-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}"
+  local archive="$TMP_DIR/${ckpt_tag}.tar.zst"
+  echo "Packing ${file_count} new/updated output file(s) into ${ckpt_tag}..."
+  df -h . "$TMP_DIR"
+  # Use POSIX pax format to preserve full nanosecond mtimes for Ninja .ninja_deps.
+  tar --format=posix --null --files-from="$list_file" -cf - | zstd -T0 -1 -o "$archive"
+  ls -lh "$archive"
+  cache_cli push "$ckpt_tag" "$archive" \
+    --annotation "io.padgo.kind=checkpoint" \
+    --annotation "io.padgo.slice=${SLICE_NAME}" \
+    --annotation "io.padgo.files=${file_count}"
+  rm -f "$archive" "$list_file"
+  cache_cli append-index "$INDEX_TAG" "$ckpt_tag"
+  if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+    echo "checkpoint_tag=${ckpt_tag}" >> "$GITHUB_OUTPUT"
+  fi
+}
 
 start_ts=$(date +%s)
 status=0
@@ -121,54 +196,13 @@ if [[ "$status" -eq 124 || ( "$status" -eq 137 && "$elapsed" -ge $(( BUDGET_MINU
   if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
     echo "timed_out=true" >> "$GITHUB_OUTPUT"
   fi
-  if [[ "$CACHE_PUSH" != "1" ]]; then
-    echo "CACHE_PUSH!=1; skipping checkpoint upload."
-    exit 0
-  fi
-
-  raw_list="$TMP_DIR/new-files-raw.nul"
-  list_file="$TMP_DIR/new-files.nul"
-  # Capture only files and symlinks built during this run plus Ninja/Siso logs.
-  find out \( -type f -o -type l \) -newer "$marker" \
-    ! -name '*.lock' \
-    ! -name '*.tmp' \
-    ! -name 'soong_ui.log*' \
-    ! -name 'verbose.log*' \
-    ! -name 'build.trace*' \
-    -print0 > "$raw_list"
-
-  for meta in out/.ninja_log out/.ninja_deps out/soong/.ninja_log out/soong/.ninja_deps; do
-    if [[ -f "$meta" ]]; then
-      printf '%s\0' "$meta" >> "$raw_list"
-    fi
-  done
-  sort -zu "$raw_list" > "$list_file"
-  rm -f "$raw_list"
-
-  file_count=$(tr -cd '\0' < "$list_file" | wc -c)
-  if [[ "$file_count" -eq 0 ]]; then
-    echo "No new output files produced; nothing to checkpoint."
-    exit 0
-  fi
-
-  ckpt_tag="ckpt-${CACHE_KEY}-${SLICE_NAME}-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}"
-  archive="$TMP_DIR/${ckpt_tag}.tar.zst"
-  echo "Packing ${file_count} new/updated output file(s) into ${ckpt_tag}..."
-  df -h . "$TMP_DIR"
-  # Use POSIX pax format to preserve full nanosecond mtimes for Ninja .ninja_deps.
-  tar --format=posix --null --files-from="$list_file" -cf - | zstd -T0 -1 -o "$archive"
-  ls -lh "$archive"
-  cache_cli push "$ckpt_tag" "$archive" \
-    --annotation "io.padgo.kind=checkpoint" \
-    --annotation "io.padgo.slice=${SLICE_NAME}" \
-    --annotation "io.padgo.files=${file_count}"
-  rm -f "$archive" "$list_file"
-  cache_cli append-index "$INDEX_TAG" "$ckpt_tag"
-  if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
-    echo "checkpoint_tag=${ckpt_tag}" >> "$GITHUB_OUTPUT"
-  fi
+  save_checkpoint
   exit 0
 fi
 
 echo "::error::Build failed with exit code ${status} after ${elapsed}s."
+if [[ "$elapsed" -ge 1800 ]]; then
+  echo "::warning::Banking completed progress from failed run (${elapsed}s elapsed) so the next fix resumes quickly."
+  save_checkpoint || echo "::warning::Failed to bank partial checkpoint after error."
+fi
 exit "$status"
