@@ -18,6 +18,11 @@ on:
         description: Runner label (use a self-hosted label for fast full builds)
         type: string
         default: ubuntu-24.04
+      mode:
+        description: single (sequential checkpoints) or parallel (Mercury-style slice matrix)
+        type: choice
+        options: [single, parallel]
+        default: single
 permissions:
   contents: read
   packages: write
@@ -189,9 +194,100 @@ jobs:
           python3 "$GITHUB_WORKSPACE/scripts/ghcr_cache.py" push "revisions-${CACHE_KEY}" "$RUNNER_TEMP/revisions.xml" \
             --annotation "io.padgo.kind=revisions"
           bash "$GITHUB_WORKSPACE/emulator/pack_graph.sh"
-  build:
+  slices:
     needs: graph
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && inputs.mode == 'parallel'
+    runs-on: ${{ inputs.runner || 'ubuntu-24.04' }}
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        slice: [apexes, native, framework, apps]
+    name: slice (${{ matrix.slice }})
+    env:
+      CACHE_KEY: ${{ needs.graph.outputs.cache_key }}
+      CACHE_REPO: ${{ needs.graph.outputs.cache_repo }}
+      CACHE_PUSH: '1'
+      REGISTRY_USER: ${{ github.actor }}
+      REGISTRY_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Start async disk cleanup and install tools
+        run: |
+          nohup sudo bash -c '
+            rm -rf /usr/share/dotnet &
+            rm -rf /usr/local/lib/android &
+            rm -rf /opt/ghc &
+            rm -rf /usr/local/share/powershell &
+            rm -rf /usr/lib/swift &
+            wait
+            docker image prune -af 2>/dev/null || true
+          ' </dev/null >/dev/null 2>&1 &
+          echo $! > "$RUNNER_TEMP/cleanup.pid"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            btrfs-progs flex bison libxml2-utils git-lfs gperf zip libncurses-dev zstd
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - name: Prepare workspace and pull pinned manifest
+        run: |
+          python3 scripts/ghcr_cache.py pull "revisions-${CACHE_KEY}" "$RUNNER_TEMP/revisions.xml"
+          if [[ -f "$RUNNER_TEMP/cleanup.pid" ]]; then
+            pid=$(cat "$RUNNER_TEMP/cleanup.pid")
+            while kill -0 "$pid" 2>/dev/null; do sleep 1; done
+          fi
+          mkdir -p "$RUNNER_TEMP/android"
+          free_mb=$(df -Pm "$RUNNER_TEMP" | awk 'END{print $4}')
+          truncate -s "$((free_mb-6144))M" "$RUNNER_TEMP/disk"
+          mkfs.btrfs -q "$RUNNER_TEMP/disk"
+          sudo mount -o loop,compress-force=zstd:3,noatime "$RUNNER_TEMP/disk" "$RUNNER_TEMP/android"
+          sudo chown "$USER" "$RUNNER_TEMP/android"
+          if ! sudo modprobe zram; then
+            sudo apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)" || echo "No extra modules available"
+          fi
+          if sudo modprobe zram && zdev=$(sudo zramctl --find --size 12G --algorithm zstd); then
+            sudo mkswap "$zdev"
+            sudo swapon -p 100 "$zdev"
+          fi
+      - name: Sync pinned PixelOS sources
+        working-directory: ${{ runner.temp }}/android
+        run: |
+          curl -fsSL --retry 3 https://storage.googleapis.com/git-repo-downloads/repo -o "$RUNNER_TEMP/repo"
+          echo "d5a78beb87231cadcab6cf40a4db7ea563db70e67a21c249c99090fed6b448a7  $RUNNER_TEMP/repo" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/repo"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+          git config --global user.name 'Pad Go CI'
+          git config --global user.email 'build@example.invalid'
+          "$RUNNER_TEMP/repo" init -u https://github.com/PixelOS-AOSP/android_manifest.git -b seventeen-qpr2 --depth=1 --git-lfs --no-clone-bundle </dev/null
+          cp "$RUNNER_TEMP/revisions.xml" .repo/manifests/padgo-pinned.xml
+          for attempt in 1 2 3; do
+            if "$RUNNER_TEMP/repo" sync -m padgo-pinned.xml -c --nmu --no-tags --no-clone-bundle --optimized-fetch --prune --retry-fetches=4 -j4; then
+              break
+            fi
+            if [[ "$attempt" -eq 3 ]]; then exit 1; fi
+            echo "::warning::repo sync attempt $attempt failed; backing off 60s before retry..."
+            sleep 60
+          done
+          rm -rf .repo/project-objects
+          sudo btrfs filesystem sync .
+          sudo fstrim -v .
+          sudo mount -o remount,compress=zstd:1,noatime "$RUNNER_TEMP/android"
+          bash "$GITHUB_WORKSPACE/emulator/stage.sh"
+      - name: Warm slice and push to GHCR
+        working-directory: ${{ runner.temp }}/android
+        env:
+          SLICE_MODE: '1'
+          SLICE_NAME: ${{ matrix.slice }}
+          BUDGET_MINUTES: ${{ inputs.budget_minutes || '285' }}
+          JOBS: ${{ inputs.jobs || '4' }}
+        run: bash "$GITHUB_WORKSPACE/emulator/build_checkpoint.sh"
+  build:
+    needs: [graph, slices]
+    if: >-
+      always() && !cancelled() && github.ref == 'refs/heads/main' &&
+      needs.graph.result == 'success' &&
+      (needs.slices.result == 'success' || needs.slices.result == 'skipped')
     runs-on: ${{ inputs.runner || 'ubuntu-24.04' }}
     timeout-minutes: 355
     env:
@@ -280,6 +376,7 @@ jobs:
           BUDGET_MINUTES: ${{ inputs.budget_minutes || '285' }}
           JOBS: ${{ inputs.jobs || '4' }}
           SLICE_NAME: full
+          RESTORE_SLICES: ${{ inputs.mode == 'parallel' && '1' || '0' }}
         run: bash "$GITHUB_WORKSPACE/emulator/build_checkpoint.sh"
       - name: Report checkpoint resume command
         if: steps.compile.outputs.timed_out == 'true'

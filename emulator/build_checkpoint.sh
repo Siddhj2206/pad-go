@@ -1,29 +1,45 @@
 #!/usr/bin/env bash
-# Time-budgeted Android build step with incremental GHCR checkpointing,
-# modeled on projectsolstice/mercury's bst-build action.
+# Time-budgeted Android build step with incremental GHCR checkpointing and
+# optional Mercury-style parallel slice support.
 #
 # Usage:
-#   CACHE_KEY=<key> TARGET=emu_img_zip BUDGET_MINUTES=240 JOBS=4 \
+#   # Sequential checkpoint mode (default):
+#   CACHE_KEY=<key> TARGET=emu_img_zip BUDGET_MINUTES=285 JOBS=4 \
+#     bash emulator/build_checkpoint.sh
+#
+#   # Parallel slice mode (race-free per-slice GHCR tag, never touches index):
+#   CACHE_KEY=<key> SLICE_MODE=1 SLICE_NAME=apexes BUDGET_MINUTES=240 JOBS=4 \
+#     bash emulator/build_checkpoint.sh
+#
+#   # Final assembly restoring any completed parallel slices:
+#   CACHE_KEY=<key> RESTORE_SLICES=1 TARGET=emu_img_zip \
 #     bash emulator/build_checkpoint.sh
 #
 # Outputs (when GITHUB_OUTPUT is set):
 #   timed_out=true|false
-#   checkpoint_tag=<tag>  (only when a checkpoint was pushed)
+#   checkpoint_tag=<tag>  (only when a pack was pushed)
 set -euo pipefail
 
 : "${CACHE_KEY:?CACHE_KEY is required}"
 : "${CACHE_REPO:?CACHE_REPO is required}"
 : "${GITHUB_WORKSPACE:?GITHUB_WORKSPACE is required}"
 
-TARGET="${TARGET:-emu_img_zip}"
-BUDGET_MINUTES="${BUDGET_MINUTES:-240}"
+TARGET="${TARGET:-}"
+BUDGET_MINUTES="${BUDGET_MINUTES:-285}"
 JOBS="${JOBS:-4}"
 CACHE_PUSH="${CACHE_PUSH:-0}"
 SLICE_NAME="${SLICE_NAME:-full}"
+SLICE_MODE="${SLICE_MODE:-0}"
+RESTORE_SLICES="${RESTORE_SLICES:-0}"
+SLICE_NAMES="${SLICE_NAMES:-apexes native framework apps}"
 INDEX_TAG="index-${CACHE_KEY}"
 GRAPH_TAG="graph-${CACHE_KEY}"
 TMP_DIR="${RUNNER_TEMP:-/tmp}/padgo-cache"
 mkdir -p "$TMP_DIR"
+
+if [[ -z "$TARGET" && "$SLICE_MODE" != "1" ]]; then
+  TARGET="emu_img_zip"
+fi
 
 cache_cli() {
   python3 "$GITHUB_WORKSPACE/scripts/ghcr_cache.py" "$@"
@@ -42,6 +58,74 @@ restore_pack() {
   echo "::endgroup::"
 }
 
+push_delta_pack() {
+  local tag="$1"
+  local kind="$2"
+  local update_index="$3"
+  local raw_list="$TMP_DIR/new-files-raw.nul"
+  local list_file="$TMP_DIR/new-files.nul"
+
+  # Capture only files and symlinks built during this run.
+  find out \( -type f -o -type l \) -newer "$marker" \
+    ! -name '*.lock' \
+    ! -name '*.tmp' \
+    ! -name 'soong_ui.log*' \
+    ! -name 'verbose.log*' \
+    ! -name 'build.trace*' \
+    ! -path 'out/.ninja_log' \
+    ! -path 'out/.ninja_deps' \
+    ! -path 'out/.ninja_log.slice-*' \
+    ! -path 'out/soong/.ninja_log' \
+    ! -path 'out/soong/.ninja_deps' \
+    -print0 > "$raw_list"
+
+  local output_count
+  output_count=$(tr -cd '\0' < "$raw_list" | wc -c)
+  if [[ "$output_count" -eq 0 ]]; then
+    echo "No new output files produced; nothing to push."
+    rm -f "$raw_list"
+    return 0
+  fi
+
+  local slice_log=""
+  if [[ "$kind" == "slice" ]]; then
+    # Never overwrite base/other slices' .ninja_log or .ninja_deps on extract.
+    if [[ -f out/.ninja_log ]]; then
+      slice_log="out/.ninja_log.slice-${SLICE_NAME}"
+      cp out/.ninja_log "$slice_log"
+      printf '%s\0' "$slice_log" >> "$raw_list"
+    fi
+  else
+    for meta in out/.ninja_log out/.ninja_deps out/soong/.ninja_log out/soong/.ninja_deps; do
+      if [[ -f "$meta" ]]; then
+        printf '%s\0' "$meta" >> "$raw_list"
+      fi
+    done
+  fi
+  sort -zu "$raw_list" > "$list_file"
+  rm -f "$raw_list"
+
+  local file_count
+  file_count=$(tr -cd '\0' < "$list_file" | wc -c)
+
+  local archive="$TMP_DIR/${tag}.tar.zst"
+  echo "Packing ${file_count} new/updated output file(s) into ${tag}..."
+  df -h . "$TMP_DIR"
+  tar --null --files-from="$list_file" -cf - | zstd -T0 -1 -o "$archive"
+  ls -lh "$archive"
+  cache_cli push "$tag" "$archive" \
+    --annotation "io.padgo.kind=${kind}" \
+    --annotation "io.padgo.slice=${SLICE_NAME}" \
+    --annotation "io.padgo.files=${file_count}"
+  rm -f "$archive" "$list_file" ${slice_log:+"$slice_log"}
+  if [[ "$update_index" == "1" ]]; then
+    cache_cli append-index "$INDEX_TAG" "$tag"
+  fi
+  if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+    echo "checkpoint_tag=${tag}" >> "$GITHUB_OUTPUT"
+  fi
+}
+
 if [[ "${RESTORE_CACHE:-1}" == "1" ]]; then
   restore_pack "$GRAPH_TAG"
   index_json="$TMP_DIR/${INDEX_TAG}.json"
@@ -58,9 +142,50 @@ PY
     [[ -n "$pack" ]] || continue
     restore_pack "$pack"
   done
-  echo "Restored graph + ${#packs[@]} checkpoint pack(s)."
+  restored_slices=0
+  if [[ "$RESTORE_SLICES" == "1" ]]; then
+    read -ra slice_list <<< "$SLICE_NAMES"
+    for sname in "${slice_list[@]}"; do
+      stag="slice-${CACHE_KEY}-${sname}"
+      if cache_cli exists "$stag"; then
+        restore_pack "$stag"
+        restored_slices=$((restored_slices + 1))
+      fi
+    done
+    shopt -s nullglob
+    slice_logs=(out/.ninja_log.slice-*)
+    shopt -u nullglob
+    if [[ ${#slice_logs[@]} -gt 0 ]]; then
+      python3 "$GITHUB_WORKSPACE/emulator/plan_slices.py" \
+        --merge-ninja-logs out/.ninja_log "${slice_logs[@]}"
+      rm -f "${slice_logs[@]}"
+    fi
+  fi
+  echo "Restored graph + ${#packs[@]} checkpoint pack(s) + ${restored_slices} slice pack(s)."
 fi
 
+ninja_bin="prebuilts/build-tools/linux-x86/bin/ninja"
+combined="out/combined-custom_padgo_x86_64.ninja"
+kati_env="out/env-custom_padgo_x86_64.sh"
+
+# In parallel slice mode, derive real existing targets directly from the graph.
+if [[ "$SLICE_MODE" == "1" && -z "$TARGET" ]]; then
+  test -x "$ninja_bin" && test -f "$combined"
+  targets_list="$TMP_DIR/ninja-targets.txt"
+  "$ninja_bin" -f "$combined" -t targets > "$targets_list"
+  TARGET=$(python3 "$GITHUB_WORKSPACE/emulator/plan_slices.py" "$targets_list" --slice "$SLICE_NAME")
+  rm -f "$targets_list"
+  if [[ -z "$TARGET" ]]; then
+    echo "No matching graph targets for slice '${SLICE_NAME}'; skipping."
+    if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+      echo "timed_out=false" >> "$GITHUB_OUTPUT"
+    fi
+    exit 0
+  fi
+  echo "Resolved targets for slice '${SLICE_NAME}': ${TARGET}"
+fi
+
+read -ra target_args <<< "$TARGET"
 marker="${RUNNER_TEMP:-/tmp}/padgo-compile.marker"
 touch "$marker"
 
@@ -72,9 +197,6 @@ set +e
   source build/envsetup.sh
   lunch custom_padgo_x86_64 cp4a userdebug
   unset ANDROID_JAVA_HOME
-  ninja_bin="prebuilts/build-tools/linux-x86/bin/ninja"
-  combined="out/combined-custom_padgo_x86_64.ninja"
-  kati_env="out/env-custom_padgo_x86_64.sh"
   if [[ "${SKIP_SOONG_REGEN:-1}" == "1" && -x "$ninja_bin" && -f "$combined" ]]; then
     echo "Running ninja directly on ${combined} (skipping ckati/soong mtime regen)."
     if [[ -f "$kati_env" ]]; then
@@ -89,10 +211,10 @@ set +e
         -d keepdepfile -d keeprsp -d stats \
         -o usesphonyoutputs=yes \
         -w dupbuild=err -w missingdepfile=err \
-        -j"$JOBS" "$TARGET"
+        -j"$JOBS" "${target_args[@]}"
   else
     timeout --kill-after=2m "${BUDGET_MINUTES}m" \
-      build/soong/soong_ui.bash --make-mode -j"$JOBS" "$TARGET"
+      build/soong/soong_ui.bash --make-mode -j"$JOBS" "${target_args[@]}"
   fi
 )
 status=$?
@@ -104,11 +226,14 @@ if [[ "$status" -eq 0 ]]; then
   if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
     echo "timed_out=false" >> "$GITHUB_OUTPUT"
   fi
+  if [[ "$SLICE_MODE" == "1" && "$CACHE_PUSH" == "1" ]]; then
+    push_delta_pack "slice-${CACHE_KEY}-${SLICE_NAME}" "slice" "0"
+  fi
   exit 0
 fi
 
 if [[ "$status" -eq 124 || ( "$status" -eq 137 && "$elapsed" -ge $(( BUDGET_MINUTES * 60 )) ) ]]; then
-  echo "::warning::Build hit ${BUDGET_MINUTES}m budget after ${elapsed}s; banking incremental checkpoint."
+  echo "::warning::Build hit ${BUDGET_MINUTES}m budget after ${elapsed}s; banking incremental pack."
   if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
     echo "timed_out=true" >> "$GITHUB_OUTPUT"
   fi
@@ -116,46 +241,11 @@ if [[ "$status" -eq 124 || ( "$status" -eq 137 && "$elapsed" -ge $(( BUDGET_MINU
     echo "CACHE_PUSH!=1; skipping checkpoint upload."
     exit 0
   fi
-
-  raw_list="$TMP_DIR/new-files-raw.nul"
-  list_file="$TMP_DIR/new-files.nul"
-  # Capture only files and symlinks built during this run plus Ninja/Siso logs.
-  find out \( -type f -o -type l \) -newer "$marker" \
-    ! -name '*.lock' \
-    ! -name '*.tmp' \
-    ! -name 'soong_ui.log*' \
-    ! -name 'verbose.log*' \
-    ! -name 'build.trace*' \
-    -print0 > "$raw_list"
-
-  for meta in out/.ninja_log out/.ninja_deps out/soong/.ninja_log out/soong/.ninja_deps; do
-    if [[ -f "$meta" ]]; then
-      printf '%s\0' "$meta" >> "$raw_list"
-    fi
-  done
-  sort -zu "$raw_list" > "$list_file"
-  rm -f "$raw_list"
-
-  file_count=$(tr -cd '\0' < "$list_file" | wc -c)
-  if [[ "$file_count" -eq 0 ]]; then
-    echo "No new output files produced; nothing to checkpoint."
-    exit 0
-  fi
-
-  ckpt_tag="ckpt-${CACHE_KEY}-${SLICE_NAME}-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}"
-  archive="$TMP_DIR/${ckpt_tag}.tar.zst"
-  echo "Packing ${file_count} new/updated output file(s) into ${ckpt_tag}..."
-  df -h . "$TMP_DIR"
-  tar --null --files-from="$list_file" -cf - | zstd -T0 -1 -o "$archive"
-  ls -lh "$archive"
-  cache_cli push "$ckpt_tag" "$archive" \
-    --annotation "io.padgo.kind=checkpoint" \
-    --annotation "io.padgo.slice=${SLICE_NAME}" \
-    --annotation "io.padgo.files=${file_count}"
-  rm -f "$archive" "$list_file"
-  cache_cli append-index "$INDEX_TAG" "$ckpt_tag"
-  if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
-    echo "checkpoint_tag=${ckpt_tag}" >> "$GITHUB_OUTPUT"
+  if [[ "$SLICE_MODE" == "1" ]]; then
+    push_delta_pack "slice-${CACHE_KEY}-${SLICE_NAME}" "slice" "0"
+  else
+    ckpt_tag="ckpt-${CACHE_KEY}-${SLICE_NAME}-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}"
+    push_delta_pack "$ckpt_tag" "checkpoint" "1"
   fi
   exit 0
 fi
