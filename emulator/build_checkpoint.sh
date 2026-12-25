@@ -81,6 +81,9 @@ set +e
       # shellcheck disable=SC1090
       source "$kati_env"
     fi
+    # Soong/Kati commands reference $OUT_DIR literally (e.g. header-abi-dumper).
+    export OUT_DIR="${OUT_DIR:-out}"
+    echo "OUT_DIR=${OUT_DIR} ANDROID_BUILD_TOP=${ANDROID_BUILD_TOP:-} TARGET_PRODUCT=${TARGET_PRODUCT:-}"
     timeout --kill-after=2m "${BUDGET_MINUTES}m" \
       "$ninja_bin" -f "$combined" \
         -d keepdepfile -d keeprsp -d stats \
