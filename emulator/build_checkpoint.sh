@@ -41,6 +41,86 @@ restore_pack() {
   echo "::endgroup::"
 }
 
+patch_product_config() {
+  local pc_json="out/soong/.intermediates/build/soong/product_config/product_config.json"
+  if [[ -f "$pc_json" ]]; then
+    python3 - "$pc_json" <<'PY'
+import json, os, sys
+from pathlib import Path
+p = Path(sys.argv[1])
+st = p.stat()
+data = json.loads(p.read_text())
+removed = []
+
+def strip(obj, path=""):
+    if isinstance(obj, dict):
+        return {k: strip(v, f"{path}.{k}" if path else k) for k, v in obj.items()}
+    if isinstance(obj, list):
+        out = []
+        for item in obj:
+            if isinstance(item, str) and item.startswith("ro.custom.device="):
+                removed.append((path, item))
+                continue
+            out.append(strip(item, path))
+        return out
+    return obj
+
+cleaned = strip(data)
+if removed:
+    tmp = p.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(cleaned))
+    os.utime(tmp, ns=(st.st_atime_ns, st.st_mtime_ns))
+    tmp.replace(p)
+    for path, item in removed:
+        print(f"Removed {item!r} from {p}:{path} (mtime preserved).")
+else:
+    print(f"No ro.custom.device= entries found in {p}.")
+PY
+  fi
+}
+
+GBP_BIN="out/host/linux-x86/bin/gen_build_prop"
+
+restore_gen_build_prop() {
+  if [[ -f "${GBP_BIN}.real" ]]; then
+    mv -f "${GBP_BIN}.real" "$GBP_BIN"
+    echo "Restored original ${GBP_BIN}."
+  fi
+}
+
+wrap_gen_build_prop() {
+  if [[ -f "$GBP_BIN" && ! -f "${GBP_BIN}.real" ]]; then
+    mv "$GBP_BIN" "${GBP_BIN}.real"
+    cat > "$GBP_BIN" <<'WRAP'
+#!/usr/bin/env bash
+set -euo pipefail
+"$(dirname "$0")/gen_build_prop.real" "$@"
+out=""
+prev=""
+for arg in "$@"; do
+  if [[ "$prev" == "--out" ]]; then
+    out="$arg"
+    prev=""
+    continue
+  fi
+  case "$arg" in
+    --out=*) out="${arg#--out=}" ;;
+    --out) prev="--out" ;;
+  esac
+done
+if [[ "$out" == *product-build.prop* && -f "$out" ]]; then
+  if grep -q '^ro\.custom\.device=padgo_x86_64$' "$out"; then
+    sed -i '/^ro\.custom\.device=padgo_x86_64$/d' "$out"
+    echo "[gen_build_prop wrapper] dropped ro.custom.device=padgo_x86_64 from ${out}" >&2
+  fi
+fi
+WRAP
+    chmod +x "$GBP_BIN"
+    touch -r "${GBP_BIN}.real" "$GBP_BIN"
+    echo "Wrapped ${GBP_BIN} to drop duplicate ro.custom.device=padgo_x86_64 (mtime preserved)."
+  fi
+}
+
 if [[ "${RESTORE_CACHE:-1}" == "1" ]]; then
   echo "::group::Clamp source timestamps to 2020-01-01 UTC"
   python3 "$GITHUB_WORKSPACE/emulator/sync_ninja_mtime.py" clamp-sources .
@@ -65,55 +145,7 @@ PY
   if [[ -f out/.ninja_deps ]]; then
     python3 "$GITHUB_WORKSPACE/emulator/sync_ninja_mtime.py" sync-deps . out/.ninja_deps || true
   fi
-  # Fix PixelOS duplicate ro.custom.device (emu64x vs padgo_x86_64) inside the
-  # cached graph without changing product_config.json's mtime.
-  pc_json="out/soong/.intermediates/build/soong/product_config/product_config.json"
-  if [[ -f "$pc_json" ]]; then
-    python3 - "$pc_json" <<'PY'
-import json, os, sys
-from pathlib import Path
-p = Path(sys.argv[1])
-st = p.stat()
-data = json.loads(p.read_text())
-removed = 0
-for key in ("PRODUCT_PRODUCT_PROPERTIES", "ADDITIONAL_PRODUCT_PROPERTIES"):
-    props = data.get(key)
-    if isinstance(props, list):
-        filtered = [x for x in props if not (isinstance(x, str) and x.startswith("ro.custom.device="))]
-        removed += len(props) - len(filtered)
-        data[key] = filtered
-if removed:
-    tmp = p.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(data))
-    os.utime(tmp, ns=(st.st_atime_ns, st.st_mtime_ns))
-    tmp.replace(p)
-    print(f"Removed {removed} duplicate ro.custom.device assignment(s) from {p} (mtime preserved).")
-PY
-  fi
-  # Wrap out/host/linux-x86/bin/gen_build_prop (preserving its mtime) so even
-  # if product_config.json is rebuilt from the cached graph, the duplicate
-  # ro.custom.device=padgo_x86_64 line is removed before post_process_props.
-  gbp="out/host/linux-x86/bin/gen_build_prop"
-  if [[ -f "$gbp" && ! -f "${gbp}.real" ]]; then
-    mv "$gbp" "${gbp}.real"
-    cat > "$gbp" <<'WRAP'
-#!/usr/bin/env bash
-set -euo pipefail
-"$(dirname "$0")/gen_build_prop.real" "$@"
-out=""
-for arg in "$@"; do
-  case "$arg" in
-    --out=*) out="${arg#--out=}" ;;
-  esac
-done
-if [[ "$out" == *product-build.prop* && -f "$out" ]]; then
-  sed -i '/^ro\.custom\.device=padgo_x86_64$/d' "$out"
-fi
-WRAP
-    chmod +x "$gbp"
-    touch -r "${gbp}.real" "$gbp"
-    echo "Wrapped ${gbp} to drop duplicate ro.custom.device=padgo_x86_64 (mtime preserved)."
-  fi
+  restore_gen_build_prop
 fi
 
 marker="${RUNNER_TEMP:-/tmp}/padgo-compile.marker"
@@ -189,6 +221,17 @@ set +e
     # Soong/Kati commands reference $OUT_DIR literally (e.g. header-abi-dumper).
     export OUT_DIR="${OUT_DIR:-out}"
     echo "OUT_DIR=${OUT_DIR} ANDROID_BUILD_TOP=${ANDROID_BUILD_TOP:-} TARGET_PRODUCT=${TARGET_PRODUCT:-}"
+    echo "::group::Pre-build product_config.json and gen_build_prop"
+    "$ninja_bin" -f "$combined" \
+      -d keepdepfile -d keeprsp \
+      -o usesphonyoutputs=yes \
+      -w dupbuild=err -w missingdepfile=err \
+      -j"$JOBS" \
+      out/soong/.intermediates/build/soong/product_config/product_config.json \
+      out/host/linux-x86/bin/gen_build_prop
+    patch_product_config
+    wrap_gen_build_prop
+    echo "::endgroup::"
     echo "::group::Ninja dry-run explain sample"
     timeout 60s "$ninja_bin" -f "$combined" -n -d explain -o usesphonyoutputs=yes "$TARGET" 2>&1 | head -n 60 || true
     echo "::endgroup::"
@@ -205,6 +248,7 @@ set +e
 )
 status=$?
 set -e
+restore_gen_build_prop
 elapsed=$(( $(date +%s) - start_ts ))
 
 if [[ "$status" -eq 0 ]]; then

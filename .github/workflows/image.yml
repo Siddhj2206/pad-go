@@ -9,7 +9,7 @@ on:
       budget_minutes:
         description: Compile time budget per run before banking a checkpoint to GHCR
         type: string
-        default: '290'
+        default: '260'
       jobs:
         description: Parallel compile jobs for soong_ui (-j)
         type: string
