@@ -146,6 +146,10 @@ WRAP
 if [[ "${RESTORE_CACHE:-1}" == "1" ]]; then
   echo "::group::Clamp source timestamps to 2020-01-01 UTC"
   python3 "$GITHUB_WORKSPACE/emulator/sync_ninja_mtime.py" clamp-sources .
+  if [[ -d prebuilts/clang ]]; then
+    echo "Checking prebuilts/clang for any unclamped timestamps (> 2020-01-02):"
+    find prebuilts/clang -newermt "2020-01-02" -ls 2>/dev/null | head -n 20 || true
+  fi
   echo "::endgroup::"
   restore_pack "$GRAPH_TAG"
   index_json="$TMP_DIR/${INDEX_TAG}.json"

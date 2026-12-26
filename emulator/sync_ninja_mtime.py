@@ -30,23 +30,41 @@ ONE_SECOND_NS = 1_000_000_000
 
 
 def clamp_sources(root: Path, *, epoch: int = SOURCE_EPOCH, skip_dirs: tuple[str, ...] = ("out", ".repo")) -> int:
-    """Reset mtime of source files and symlinks under root, skipping skip_dirs."""
+    """Reset mtime of source files, symlinks, and directories under root, skipping skip_dirs.
+
+    Directories must also be clamped because Soong phony edges (such as
+    clangToolchainDepsPhonyForLdRules) can reference prebuilt directories whose
+    fresh checkout mtime would otherwise invalidate tens of thousands of cached
+    link and compile outputs.
+    """
     skip = set(skip_dirs)
     touched = 0
+    failed = 0
+    sample_errors: list[str] = []
     ts_ns = epoch * ONE_SECOND_NS
+    dirs_to_clamp: list[Path] = []
     stack: list[Path] = []
+
+    def _utime(path: str | Path) -> None:
+        nonlocal touched, failed
+        try:
+            os.utime(path, ns=(ts_ns, ts_ns), follow_symlinks=False)
+            touched += 1
+        except (FileNotFoundError, PermissionError, NotImplementedError, OSError) as exc:
+            failed += 1
+            if len(sample_errors) < 10:
+                sample_errors.append(f"{path}: {exc}")
+
     with os.scandir(root) as it:
         for entry in it:
             if entry.name in skip:
                 continue
             if entry.is_dir(follow_symlinks=False):
-                stack.append(Path(entry.path))
+                p = Path(entry.path)
+                stack.append(p)
+                dirs_to_clamp.append(p)
             else:
-                try:
-                    os.utime(entry.path, ns=(ts_ns, ts_ns), follow_symlinks=False)
-                    touched += 1
-                except (FileNotFoundError, PermissionError, NotImplementedError, OSError):
-                    pass
+                _utime(entry.path)
 
     while stack:
         cur = stack.pop()
@@ -54,15 +72,22 @@ def clamp_sources(root: Path, *, epoch: int = SOURCE_EPOCH, skip_dirs: tuple[str
             with os.scandir(cur) as it:
                 for entry in it:
                     if entry.is_dir(follow_symlinks=False):
-                        stack.append(Path(entry.path))
+                        p = Path(entry.path)
+                        stack.append(p)
+                        dirs_to_clamp.append(p)
                     else:
-                        try:
-                            os.utime(entry.path, ns=(ts_ns, ts_ns), follow_symlinks=False)
-                            touched += 1
-                        except (FileNotFoundError, PermissionError, NotImplementedError, OSError):
-                            pass
-        except (FileNotFoundError, PermissionError, NotADirectoryError):
-            pass
+                        _utime(entry.path)
+        except (FileNotFoundError, PermissionError, NotADirectoryError) as exc:
+            failed += 1
+            if len(sample_errors) < 10:
+                sample_errors.append(f"{cur}: {exc}")
+
+    # Clamp directories post-order so no child updates disturb parent mtimes.
+    for d in reversed(dirs_to_clamp):
+        _utime(d)
+
+    if failed:
+        print(f"WARNING: clamp_sources failed on {failed} path(s): {sample_errors}", file=sys.stderr)
     return touched
 
 
@@ -142,7 +167,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "clamp-sources":
         t0 = time.monotonic()
         count = clamp_sources(args.root, epoch=args.epoch)
-        print(f"Clamped {count} source file(s)/symlink(s) to epoch {args.epoch} in {time.monotonic() - t0:.1f}s.")
+        print(f"Clamped {count} source path(s) (files/symlinks/dirs) to epoch {args.epoch} in {time.monotonic() - t0:.1f}s.")
         return 0
     if args.cmd == "sync-deps":
         patched, total = sync_ninja_deps(args.root, args.deps_path)

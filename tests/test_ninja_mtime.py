@@ -20,12 +20,17 @@ class NinjaMtimeTests(unittest.TestCase):
             repo_file = root / ".repo" / "meta"
             for f in (src_file, out_file, repo_file):
                 f.write_text("x")
+            out_dir_before = (root / "out").stat().st_mtime_ns
+            repo_dir_before = (root / ".repo").stat().st_mtime_ns
             out_before = out_file.stat().st_mtime_ns
             repo_before = repo_file.stat().st_mtime_ns
 
             touched = clamp_sources(root)
-            self.assertEqual(touched, 1)
+            self.assertEqual(touched, 2)  # src/a.c and src/ directory
             self.assertEqual(src_file.stat().st_mtime, SOURCE_EPOCH)
+            self.assertEqual((root / "src").stat().st_mtime, SOURCE_EPOCH)
+            self.assertEqual((root / "out").stat().st_mtime_ns, out_dir_before)
+            self.assertEqual((root / ".repo").stat().st_mtime_ns, repo_dir_before)
             self.assertEqual(out_file.stat().st_mtime_ns, out_before)
             self.assertEqual(repo_file.stat().st_mtime_ns, repo_before)
 
