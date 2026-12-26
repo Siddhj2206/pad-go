@@ -18,6 +18,10 @@ on:
         description: Runner label (use a self-hosted label for fast full builds)
         type: string
         default: ubuntu-24.04
+      diag_only:
+        description: Run explain diagnostics and build.prop pre-flight only, then exit without compiling emu_img_zip
+        type: boolean
+        default: false
 permissions:
   contents: read
   packages: write
@@ -281,9 +285,10 @@ jobs:
         working-directory: ${{ runner.temp }}/android
         env:
           TARGET: emu_img_zip
-          BUDGET_MINUTES: ${{ inputs.budget_minutes || '290' }}
+          BUDGET_MINUTES: ${{ inputs.budget_minutes || '260' }}
           JOBS: ${{ inputs.jobs || '4' }}
           SLICE_NAME: full
+          DIAG_ONLY: ${{ inputs.diag_only && '1' || '0' }}
         run: bash "$GITHUB_WORKSPACE/emulator/build_checkpoint.sh"
       - name: Report checkpoint resume command
         if: steps.compile.outputs.timed_out == 'true'
@@ -299,7 +304,7 @@ jobs:
             echo "\`\`\`"
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Verify and encrypt emulator image
-        if: steps.compile.outputs.timed_out != 'true'
+        if: steps.compile.outputs.timed_out != 'true' && !inputs.diag_only
         working-directory: ${{ runner.temp }}/android
         run: |
           archive="out/target/product/emu64x/sdk-repo-linux-system-images.zip"
@@ -307,7 +312,7 @@ jobs:
           sha256sum "$archive"
           unzip -Z1 "$archive" | grep -E '/(system.img|vendor.img|kernel-ranchu|ramdisk.img)$'
           age -R "$GITHUB_WORKSPACE/emulator/image-recipient.pub" -o "$RUNNER_TEMP/image.zip.age" "$archive"
-      - if: steps.compile.outputs.timed_out != 'true'
+      - if: steps.compile.outputs.timed_out != 'true' && !inputs.diag_only
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: emulator-image-encrypted

@@ -114,10 +114,32 @@ if [[ "$out" == *product-build.prop* && -f "$out" ]]; then
     echo "[gen_build_prop wrapper] dropped ro.custom.device=padgo_x86_64 from ${out}" >&2
   fi
 fi
+if [[ "$out" == *system_ext-build.prop* && -f "$out" ]]; then
+  if grep -q '^ro\.adb\.secure=0$' "$out" && grep -q '^ro\.adb\.secure=1$' "$out"; then
+    sed -i '/^ro\.adb\.secure=0$/d' "$out"
+    echo "[gen_build_prop wrapper] dropped ro.adb.secure=0 (kept ro.adb.secure=1) in ${out}" >&2
+  fi
+fi
+if [[ "$out" == *build.prop* && -f "$out" ]]; then
+  python3 - "$out" <<'PY' >&2 || true
+import sys
+from pathlib import Path
+p = Path(sys.argv[1])
+seen = {}
+for line in p.read_text(errors="replace").splitlines():
+    if not line or line.startswith("#") or "=" not in line:
+        continue
+    k, v = line.split("=", 1)
+    seen.setdefault(k, set()).add(v)
+dups = {k: sorted(vs) for k, vs in seen.items() if len(vs) > 1}
+if dups:
+    print(f"[gen_build_prop wrapper] WARNING: conflicting duplicate sysprops remain in {p}: {dups}")
+PY
+fi
 WRAP
     chmod +x "$GBP_BIN"
     touch -r "${GBP_BIN}.real" "$GBP_BIN"
-    echo "Wrapped ${GBP_BIN} to drop duplicate ro.custom.device=padgo_x86_64 (mtime preserved)."
+    echo "Wrapped ${GBP_BIN} for PixelOS/Goldfish build.prop dedupe (mtime preserved)."
   fi
 }
 
@@ -221,6 +243,23 @@ set +e
     # Soong/Kati commands reference $OUT_DIR literally (e.g. header-abi-dumper).
     export OUT_DIR="${OUT_DIR:-out}"
     echo "OUT_DIR=${OUT_DIR} ANDROID_BUILD_TOP=${ANDROID_BUILD_TOP:-} TARGET_PRODUCT=${TARGET_PRODUCT:-}"
+    echo "::group::Explain why previously-built targets are dirty"
+    for t in \
+      out/host/linux-x86/lib64/libicuuc-host.so \
+      out/host/linux-x86/bin/merge_json \
+      out/host/linux-x86/bin/gen_build_prop \
+      out/soong/.intermediates/build/soong/product_config/product_config.json \
+      out/target/product/emu64x/system/bin/tune2fs \
+      out/target/product/emu64x/system/lib64/libzstd.so; do
+      echo "--- $t ---"
+      stat -c '%n mtime=%y size=%s' "$t" 2>&1 || true
+    done
+    "$ninja_bin" -f "$combined" -n -d explain -o usesphonyoutputs=yes \
+      out/host/linux-x86/lib64/libicuuc-host.so \
+      out/host/linux-x86/bin/merge_json \
+      out/target/product/emu64x/system/bin/tune2fs \
+      out/target/product/emu64x/system/lib64/libzstd.so 2>&1 | head -n 160 || true
+    echo "::endgroup::"
     echo "::group::Pre-build product_config.json and gen_build_prop"
     "$ninja_bin" -f "$combined" \
       -d keepdepfile -d keeprsp \
@@ -232,6 +271,28 @@ set +e
     patch_product_config
     wrap_gen_build_prop
     echo "::endgroup::"
+    echo "::group::Pre-flight build.prop validation"
+    "$ninja_bin" -f "$combined" \
+      -d keepdepfile -d keeprsp \
+      -o usesphonyoutputs=yes \
+      -w dupbuild=err -w missingdepfile=err \
+      -j"$JOBS" \
+      out/soong/.intermediates/build/soong/product-build.prop/android_common/build.prop \
+      out/soong/.intermediates/build/soong/system_ext-build.prop/android_common/build.prop
+    if "$ninja_bin" -f "$combined" -n -o usesphonyoutputs=yes \
+      out/soong/.intermediates/build/soong/system-build.prop/android_common/build.prop >/dev/null 2>&1; then
+      "$ninja_bin" -f "$combined" \
+        -d keepdepfile -d keeprsp \
+        -o usesphonyoutputs=yes \
+        -w dupbuild=err -w missingdepfile=err \
+        -j"$JOBS" \
+        out/soong/.intermediates/build/soong/system-build.prop/android_common/build.prop
+    fi
+    echo "::endgroup::"
+    if [[ "${DIAG_ONLY:-0}" == "1" ]]; then
+      echo "DIAG_ONLY=1; exiting after explain diagnostics and build.prop validation."
+      exit 0
+    fi
     echo "::group::Ninja dry-run explain sample"
     timeout 60s "$ninja_bin" -f "$combined" -n -d explain -o usesphonyoutputs=yes "$TARGET" 2>&1 | head -n 60 || true
     echo "::endgroup::"
