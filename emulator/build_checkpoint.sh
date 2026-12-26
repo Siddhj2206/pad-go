@@ -90,6 +90,30 @@ if removed:
     print(f"Removed {removed} duplicate ro.custom.device assignment(s) from {p} (mtime preserved).")
 PY
   fi
+  # Wrap out/host/linux-x86/bin/gen_build_prop (preserving its mtime) so even
+  # if product_config.json is rebuilt from the cached graph, the duplicate
+  # ro.custom.device=padgo_x86_64 line is removed before post_process_props.
+  gbp="out/host/linux-x86/bin/gen_build_prop"
+  if [[ -f "$gbp" && ! -f "${gbp}.real" ]]; then
+    mv "$gbp" "${gbp}.real"
+    cat > "$gbp" <<'WRAP'
+#!/usr/bin/env bash
+set -euo pipefail
+"$(dirname "$0")/gen_build_prop.real" "$@"
+out=""
+for arg in "$@"; do
+  case "$arg" in
+    --out=*) out="${arg#--out=}" ;;
+  esac
+done
+if [[ "$out" == *product-build.prop* && -f "$out" ]]; then
+  sed -i '/^ro\.custom\.device=padgo_x86_64$/d' "$out"
+fi
+WRAP
+    chmod +x "$gbp"
+    touch -r "${gbp}.real" "$gbp"
+    echo "Wrapped ${gbp} to drop duplicate ro.custom.device=padgo_x86_64 (mtime preserved)."
+  fi
 fi
 
 marker="${RUNNER_TEMP:-/tmp}/padgo-compile.marker"

@@ -9,7 +9,7 @@ on:
       budget_minutes:
         description: Compile time budget per run before banking a checkpoint to GHCR
         type: string
-        default: '295'
+        default: '290'
       jobs:
         description: Parallel compile jobs for soong_ui (-j)
         type: string
@@ -281,7 +281,7 @@ jobs:
         working-directory: ${{ runner.temp }}/android
         env:
           TARGET: emu_img_zip
-          BUDGET_MINUTES: ${{ inputs.budget_minutes || '295' }}
+          BUDGET_MINUTES: ${{ inputs.budget_minutes || '290' }}
           JOBS: ${{ inputs.jobs || '4' }}
           SLICE_NAME: full
         run: bash "$GITHUB_WORKSPACE/emulator/build_checkpoint.sh"
