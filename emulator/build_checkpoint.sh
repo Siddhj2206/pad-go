@@ -234,7 +234,7 @@ set +e
   # shellcheck disable=SC1091
   source build/envsetup.sh
   lunch custom_padgo_x86_64 cp4a userdebug
-  unset ANDROID_JAVA_HOME
+  unset ANDROID_JAVA_HOME JAVA_HOME JDK_HOME JRE_HOME
   ninja_bin="prebuilts/build-tools/linux-x86/bin/ninja"
   combined="out/combined-custom_padgo_x86_64.ninja"
   kati_env="out/env-custom_padgo_x86_64.sh"
@@ -244,6 +244,7 @@ set +e
       # shellcheck disable=SC1090
       source "$kati_env"
     fi
+    unset ANDROID_JAVA_HOME JAVA_HOME JDK_HOME JRE_HOME
     # Soong/Kati commands reference $OUT_DIR literally (e.g. header-abi-dumper).
     export OUT_DIR="${OUT_DIR:-out}"
     echo "OUT_DIR=${OUT_DIR} ANDROID_BUILD_TOP=${ANDROID_BUILD_TOP:-} TARGET_PRODUCT=${TARGET_PRODUCT:-}"
