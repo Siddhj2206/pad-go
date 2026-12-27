@@ -71,6 +71,10 @@ class RegistryError(RuntimeError):
     """Raised on unrecoverable OCI registry errors."""
 
 
+class DigestMismatchError(RegistryError):
+    """Raised on transient truncated/corrupt blob download (safe to retry)."""
+
+
 class _Response:
     def __init__(self, status: int, headers: dict[str, str], body: bytes):
         self.status = status
@@ -222,7 +226,7 @@ class Registry:
                     actual = "sha256:" + h.hexdigest()
                     if expected_digest and actual != expected_digest:
                         tmp_path.unlink(missing_ok=True)
-                        raise RegistryError(
+                        raise DigestMismatchError(
                             f"digest mismatch for {expected_digest}: got {actual}"
                         )
                     os.replace(tmp_path, dest_path)
@@ -265,9 +269,14 @@ class Registry:
                     dest_path=dest_path,
                     expected_digest=expected_digest,
                 )
-            except (OSError, http.client.HTTPException, TimeoutError) as exc:
+            except (OSError, http.client.HTTPException, TimeoutError, DigestMismatchError) as exc:
                 last_err = exc
                 if attempt < 4:
+                    print(
+                        f"retrying {method} {url} after {type(exc).__name__}: {exc} (attempt {attempt + 1}/5)",
+                        file=sys.stderr,
+                        flush=True,
+                    )
                     time.sleep(2**attempt)
                     continue
                 raise RegistryError(f"{method} {url}: {exc}") from exc
