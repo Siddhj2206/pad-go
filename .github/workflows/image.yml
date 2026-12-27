@@ -218,6 +218,17 @@ jobs:
             rm -rf /usr/lib/swift &
             rm -rf /opt/hostedtoolcache/CodeQL &
             rm -rf /usr/local/share/chromium &
+            rm -rf /opt/hostedtoolcache/go &
+            rm -rf /opt/hostedtoolcache/node &
+            rm -rf /opt/hostedtoolcache/Ruby &
+            rm -rf /opt/hostedtoolcache/PyPy &
+            rm -rf /usr/local/share/boost &
+            rm -rf /usr/local/share/vcpkg &
+            rm -rf /usr/local/lib/node_modules &
+            rm -rf /usr/local/aws-cli &
+            rm -rf /usr/share/sbt &
+            rm -rf /usr/lib/jvm &
+            rm -rf /usr/local/julia* &
             wait
             docker image prune -af 2>/dev/null || true
           ' </dev/null >/dev/null 2>&1 &
@@ -235,7 +246,7 @@ jobs:
           fi
           mkdir -p "$RUNNER_TEMP/android"
           free_mb=$(df -Pm "$RUNNER_TEMP" | awk 'END{print $4}')
-          truncate -s "$((free_mb-6144))M" "$RUNNER_TEMP/disk"
+          truncate -s "$((free_mb-8192))M" "$RUNNER_TEMP/disk"
           # Disposable CI loopback: -m single saves ~3-4 GiB vs default DUP metadata.
           mkfs.btrfs -m single -q "$RUNNER_TEMP/disk"
           # Keep compress-force=zstd:3 through build so out/ fits comfortably in 101G.
