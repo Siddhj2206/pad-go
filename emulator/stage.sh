@@ -38,6 +38,14 @@ grep -Fq 'name: "ParanoidSense",' "$sense"
 sed -i '/^    name: "ParanoidSense",$/a\    enabled: false,' "$sense"
 grep -A1 'name: "ParanoidSense",' "$sense" | grep -Fq 'enabled: false,'
 
+# PixelOS gen_build_prop.py emits ro.custom.device from PRODUCT_DEVICE (emu64x),
+# while vendor/custom/config/version.mk emits it from CUSTOM_BUILD (padgo_x86_64).
+# Remove the duplicate property assignment when the two names differ.
+version_mk=vendor/custom/config/version.mk
+if [[ -f "$version_mk" ]] && grep -Fq 'ro.custom.device=$(CUSTOM_BUILD)' "$version_mk"; then
+    sed -i '/ro\.custom\.device=\$(CUSTOM_BUILD)/d' "$version_mk"
+fi
+
 # Goldfish still requests four standalone packages absent from this manifest.
 # Keep vulkan.ranchu and the GLES stack. Remove only exact package lines.
 sed -i -E '/^[[:space:]]+(WallpaperPicker|LargeScreenSettingsProviderOverlay)[[:space:]]+\\$/d' \

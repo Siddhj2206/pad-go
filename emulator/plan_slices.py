@@ -54,21 +54,34 @@ SLICE_EXACT: dict[str, str] = {
     "com.android.wifi": "apexes",
 }
 
+# Balanced against the measured 45k-compile histogram from run 51722903921:
+#   apexes    ~10.6k (cronet 1.8k, boringssl 7.0k, openthread 0.9k, grpc 0.9k + APEXes)
+#   native    ~11.5k (bionic 4.5k, skia 2.0k, av 1.7k, native 1.3k, llvm 1.1k, angle 0.8k + art)
+#   framework ~12.7k (perfetto 8.3k, frameworks/base 4.4k + opt)
+#   apps      ~ 8.6k (abseil-cpp 3.9k, rust crates 2.6k, protobuf 1.2k, icu 0.9k + apps)
 SLICE_PREFIXES: tuple[tuple[str, str], ...] = (
     ("MODULES-IN-packages-modules-", "apexes"),
     ("MODULES-IN-external-cronet", "apexes"),
     ("MODULES-IN-external-tensorflow", "apexes"),
+    ("MODULES-IN-external-boringssl", "apexes"),
+    ("MODULES-IN-external-openthread", "apexes"),
+    ("MODULES-IN-external-grpc-grpc", "apexes"),
     ("MODULES-IN-frameworks-base", "framework"),
     ("MODULES-IN-frameworks-opt-", "framework"),
+    ("MODULES-IN-external-perfetto", "framework"),
     ("MODULES-IN-frameworks-av", "native"),
     ("MODULES-IN-frameworks-native", "native"),
     ("MODULES-IN-bionic", "native"),
     ("MODULES-IN-art", "native"),
     ("MODULES-IN-external-angle", "native"),
-    ("MODULES-IN-external-boringssl", "native"),
     ("MODULES-IN-external-skia", "native"),
+    ("MODULES-IN-external-llvm", "native"),
     ("MODULES-IN-packages-apps-", "apps"),
     ("MODULES-IN-vendor-pixel-", "apps"),
+    ("MODULES-IN-external-abseil-cpp", "apps"),
+    ("MODULES-IN-external-rust-android-crates-io", "apps"),
+    ("MODULES-IN-external-protobuf", "apps"),
+    ("MODULES-IN-external-icu", "apps"),
 )
 
 

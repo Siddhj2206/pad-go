@@ -10,22 +10,27 @@ set -euo pipefail
 GRAPH_TAG="graph-${CACHE_KEY}"
 TMP_DIR="${RUNNER_TEMP:-/tmp}/padgo-cache"
 mkdir -p "$TMP_DIR"
-archive="$TMP_DIR/${GRAPH_TAG}.tar.zst"
+manifest_json="$TMP_DIR/${GRAPH_TAG}.manifest.json"
 
 test -d out/soong
 du -sh out || true
 df -h . "$TMP_DIR"
-echo "Packing out/ graph state into ${GRAPH_TAG}..."
-tar \
-  --exclude='*.lock' \
-  --exclude='*.tmp' \
-  --exclude='out/soong_ui.log*' \
-  --exclude='out/verbose.log*' \
-  --exclude='out/build.trace*' \
-  -cf - out | zstd -T0 -1 -o "$archive"
-ls -lh "$archive"
-
-CACHE_PUSH=1 python3 "$GITHUB_WORKSPACE/scripts/ghcr_cache.py" push "$GRAPH_TAG" "$archive" \
-  --annotation "io.padgo.kind=graph" \
-  --annotation "io.padgo.key=${CACHE_KEY}"
-rm -f "$archive"
+echo "Streaming out/ graph state into ${GRAPH_TAG}..."
+(
+  set -o pipefail
+  tar \
+    --format=posix \
+    --exclude='*.lock' \
+    --exclude='*.tmp' \
+    --exclude='out/soong_ui.log*' \
+    --exclude='out/verbose.log*' \
+    --exclude='out/build.trace*' \
+    -cf - out \
+  | zstd -T0 -3 \
+  | CACHE_PUSH=1 python3 "$GITHUB_WORKSPACE/scripts/ghcr_cache.py" push-stream "$GRAPH_TAG" \
+      --manifest-out "$manifest_json" \
+      --annotation "io.padgo.kind=graph" \
+      --annotation "io.padgo.key=${CACHE_KEY}"
+) || { rm -f "$manifest_json"; exit 1; }
+CACHE_PUSH=1 python3 "$GITHUB_WORKSPACE/scripts/ghcr_cache.py" put-manifest "$GRAPH_TAG" "$manifest_json"
+rm -f "$manifest_json"

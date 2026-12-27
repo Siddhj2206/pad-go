@@ -53,6 +53,15 @@ class SlicePlannerTests(unittest.TestCase):
     def test_unknown_target_returns_none(self):
         self.assertIsNone(classify_target("emu_img_zip"))
 
+    def test_histogram_tuned_prefixes_disjoint(self):
+        self.assertEqual(classify_target("MODULES-IN-external-boringssl"), "apexes")
+        self.assertEqual(classify_target("MODULES-IN-external-perfetto"), "framework")
+        self.assertEqual(classify_target("MODULES-IN-external-llvm-lib"), "native")
+        self.assertEqual(classify_target("MODULES-IN-external-abseil-cpp"), "apps")
+        self.assertEqual(classify_target("MODULES-IN-external-rust-android-crates-io"), "apps")
+        self.assertEqual(classify_target("MODULES-IN-external-protobuf"), "apps")
+        self.assertEqual(classify_target("MODULES-IN-external-icu-icu4c"), "apps")
+
     def test_merge_ninja_logs_preserves_base_and_dedupes(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

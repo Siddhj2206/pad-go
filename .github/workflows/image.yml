@@ -9,7 +9,7 @@ on:
       budget_minutes:
         description: Compile time budget per run before banking a checkpoint to GHCR
         type: string
-        default: '285'
+        default: '260'
       jobs:
         description: Parallel compile jobs for soong_ui (-j)
         type: string
@@ -23,6 +23,14 @@ on:
         type: choice
         options: [single, parallel]
         default: single
+      diag_only:
+        description: Run explain diagnostics and build.prop pre-flight only, then exit without compiling emu_img_zip
+        type: boolean
+        default: false
+      drop_pack:
+        description: Optional checkpoint pack tag to remove from the index before restoring
+        type: string
+        default: ''
 permissions:
   contents: read
   packages: write
@@ -222,6 +230,37 @@ jobs:
             rm -rf /opt/ghc &
             rm -rf /usr/local/share/powershell &
             rm -rf /usr/lib/swift &
+            rm -rf /opt/hostedtoolcache/CodeQL &
+            rm -rf /usr/local/share/chromium &
+            rm -rf /opt/hostedtoolcache/go &
+            rm -rf /opt/hostedtoolcache/node &
+            rm -rf /opt/hostedtoolcache/Ruby &
+            rm -rf /opt/hostedtoolcache/PyPy &
+            rm -rf /usr/local/share/boost &
+            rm -rf /usr/local/share/vcpkg &
+            rm -rf /usr/local/lib/node_modules &
+            rm -rf /usr/local/aws-cli &
+            rm -rf /usr/share/sbt &
+            rm -rf /usr/lib/jvm &
+            rm -rf /usr/local/julia* &
+            rm -rf /opt/az &
+            rm -rf /usr/lib/google-cloud-sdk &
+            rm -rf /usr/share/miniconda* &
+            rm -rf /usr/share/gradle* &
+            rm -rf /usr/share/apache-maven* &
+            rm -rf /usr/share/kotlin* &
+            rm -rf /usr/lib/mono &
+            rm -rf /opt/microsoft &
+            rm -rf /opt/pipx &
+            rm -rf /usr/local/graalvm* &
+            rm -rf /usr/local/share/chromedriver* &
+            rm -rf /usr/local/share/gecko_driver &
+            rm -rf /usr/local/share/edge_driver &
+            rm -rf /usr/local/share/firefox* &
+            rm -rf /usr/local/share/phantomjs* &
+            rm -rf /usr/share/man &
+            rm -rf /usr/share/doc &
+            rm -f /usr/local/bin/minikube /usr/local/bin/kubectl /usr/local/bin/helm /usr/local/bin/terraform /usr/local/bin/packer &
             wait
             docker image prune -af 2>/dev/null || true
           ' </dev/null >/dev/null 2>&1 &
@@ -229,6 +268,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
             btrfs-progs flex bison libxml2-utils git-lfs gperf zip libncurses-dev zstd
+          sudo apt-get clean || true
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - name: Prepare workspace and pull pinned manifest
         run: |
@@ -240,7 +280,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/android"
           free_mb=$(df -Pm "$RUNNER_TEMP" | awk 'END{print $4}')
           truncate -s "$((free_mb-6144))M" "$RUNNER_TEMP/disk"
-          mkfs.btrfs -q "$RUNNER_TEMP/disk"
+          mkfs.btrfs -m single -q "$RUNNER_TEMP/disk"
           sudo mount -o loop,compress-force=zstd:3,noatime "$RUNNER_TEMP/disk" "$RUNNER_TEMP/android"
           sudo chown "$USER" "$RUNNER_TEMP/android"
           if ! sudo modprobe zram; then
@@ -250,6 +290,7 @@ jobs:
             sudo mkswap "$zdev"
             sudo swapon -p 100 "$zdev"
           fi
+          df -h "$RUNNER_TEMP/android" "$RUNNER_TEMP"
       - name: Sync pinned PixelOS sources
         working-directory: ${{ runner.temp }}/android
         run: |
@@ -269,18 +310,21 @@ jobs:
             echo "::warning::repo sync attempt $attempt failed; backing off 60s before retry..."
             sleep 60
           done
-          rm -rf .repo/project-objects
+          bash "$GITHUB_WORKSPACE/emulator/stage.sh"
+          du -sh .repo || true
+          rm -rf .repo
           sudo btrfs filesystem sync .
           sudo fstrim -v .
-          sudo mount -o remount,compress=zstd:1,noatime "$RUNNER_TEMP/android"
-          bash "$GITHUB_WORKSPACE/emulator/stage.sh"
+          df -h .
+          sudo btrfs filesystem usage . || true
       - name: Warm slice and push to GHCR
         working-directory: ${{ runner.temp }}/android
         env:
           SLICE_MODE: '1'
           SLICE_NAME: ${{ matrix.slice }}
-          BUDGET_MINUTES: ${{ inputs.budget_minutes || '285' }}
+          BUDGET_MINUTES: ${{ inputs.budget_minutes || '260' }}
           JOBS: ${{ inputs.jobs || '4' }}
+          DROP_PACK: ${{ inputs.drop_pack || '' }}
         run: bash "$GITHUB_WORKSPACE/emulator/build_checkpoint.sh"
   build:
     needs: [graph, slices]
@@ -308,6 +352,37 @@ jobs:
             rm -rf /opt/ghc &
             rm -rf /usr/local/share/powershell &
             rm -rf /usr/lib/swift &
+            rm -rf /opt/hostedtoolcache/CodeQL &
+            rm -rf /usr/local/share/chromium &
+            rm -rf /opt/hostedtoolcache/go &
+            rm -rf /opt/hostedtoolcache/node &
+            rm -rf /opt/hostedtoolcache/Ruby &
+            rm -rf /opt/hostedtoolcache/PyPy &
+            rm -rf /usr/local/share/boost &
+            rm -rf /usr/local/share/vcpkg &
+            rm -rf /usr/local/lib/node_modules &
+            rm -rf /usr/local/aws-cli &
+            rm -rf /usr/share/sbt &
+            rm -rf /usr/lib/jvm &
+            rm -rf /usr/local/julia* &
+            rm -rf /opt/az &
+            rm -rf /usr/lib/google-cloud-sdk &
+            rm -rf /usr/share/miniconda* &
+            rm -rf /usr/share/gradle* &
+            rm -rf /usr/share/apache-maven* &
+            rm -rf /usr/share/kotlin* &
+            rm -rf /usr/lib/mono &
+            rm -rf /opt/microsoft &
+            rm -rf /opt/pipx &
+            rm -rf /usr/local/graalvm* &
+            rm -rf /usr/local/share/chromedriver* &
+            rm -rf /usr/local/share/gecko_driver &
+            rm -rf /usr/local/share/edge_driver &
+            rm -rf /usr/local/share/firefox* &
+            rm -rf /usr/local/share/phantomjs* &
+            rm -rf /usr/share/man &
+            rm -rf /usr/share/doc &
+            rm -f /usr/local/bin/minikube /usr/local/bin/kubectl /usr/local/bin/helm /usr/local/bin/terraform /usr/local/bin/packer &
             wait
             docker image prune -af 2>/dev/null || true
           ' </dev/null >/dev/null 2>&1 &
@@ -315,6 +390,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
             age btrfs-progs flex bison libxml2-utils git-lfs gperf zip libncurses-dev zstd
+          sudo apt-get clean || true
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - name: Prepare workspace and pull pinned manifest
         run: |
@@ -326,8 +402,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/android"
           free_mb=$(df -Pm "$RUNNER_TEMP" | awk 'END{print $4}')
           truncate -s "$((free_mb-6144))M" "$RUNNER_TEMP/disk"
-          mkfs.btrfs -q "$RUNNER_TEMP/disk"
-          # Keep zstd:3 during repo sync so checkout fits inside the loop disk.
+          # Disposable CI loopback: -m single saves ~3-4 GiB vs default DUP metadata.
+          mkfs.btrfs -m single -q "$RUNNER_TEMP/disk"
+          # Keep compress-force=zstd:3 through build so out/ fits comfortably in 101G.
           sudo mount -o loop,compress-force=zstd:3,noatime "$RUNNER_TEMP/disk" "$RUNNER_TEMP/android"
           sudo chown "$USER" "$RUNNER_TEMP/android"
           # Enable zram swap without carving 10G off the workspace loopback disk.
@@ -338,7 +415,7 @@ jobs:
             sudo mkswap "$zdev"
             sudo swapon -p 100 "$zdev"
           fi
-          df -h "$RUNNER_TEMP/android"
+          df -h "$RUNNER_TEMP/android" "$RUNNER_TEMP"
       - name: Sync pinned PixelOS sources
         working-directory: ${{ runner.temp }}/android
         run: |
@@ -360,23 +437,26 @@ jobs:
             echo "::warning::repo sync attempt $attempt failed; backing off 60s before retry..."
             sleep 60
           done
-          rm -rf .repo/project-objects
+          bash "$GITHUB_WORKSPACE/emulator/stage.sh"
+          # stage.sh replaces build-manifest_xml.mk's repo call with revisions.xml,
+          # so .repo/ is completely unused during compilation.
+          du -sh .repo || true
+          rm -rf .repo
           sudo btrfs filesystem sync .
           sudo fstrim -v .
-          # Existing source stays zstd:3; new out/ writes use lighter zstd:1.
-          sudo mount -o remount,compress=zstd:1,noatime "$RUNNER_TEMP/android"
           df -h .
           sudo btrfs filesystem usage . || true
-          bash "$GITHUB_WORKSPACE/emulator/stage.sh"
       - name: Compile with GHCR checkpointing
         id: compile
         working-directory: ${{ runner.temp }}/android
         env:
           TARGET: emu_img_zip
-          BUDGET_MINUTES: ${{ inputs.budget_minutes || '285' }}
+          BUDGET_MINUTES: ${{ inputs.budget_minutes || '260' }}
           JOBS: ${{ inputs.jobs || '4' }}
           SLICE_NAME: full
           RESTORE_SLICES: ${{ inputs.mode == 'parallel' && '1' || '0' }}
+          DIAG_ONLY: ${{ inputs.diag_only && '1' || '0' }}
+          DROP_PACK: ${{ inputs.drop_pack || '' }}
         run: bash "$GITHUB_WORKSPACE/emulator/build_checkpoint.sh"
       - name: Report checkpoint resume command
         if: steps.compile.outputs.timed_out == 'true'
@@ -392,7 +472,7 @@ jobs:
             echo "\`\`\`"
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Verify and encrypt emulator image
-        if: steps.compile.outputs.timed_out != 'true'
+        if: steps.compile.outputs.timed_out != 'true' && !inputs.diag_only
         working-directory: ${{ runner.temp }}/android
         run: |
           archive="out/target/product/emu64x/sdk-repo-linux-system-images.zip"
@@ -400,7 +480,7 @@ jobs:
           sha256sum "$archive"
           unzip -Z1 "$archive" | grep -E '/(system.img|vendor.img|kernel-ranchu|ramdisk.img)$'
           age -R "$GITHUB_WORKSPACE/emulator/image-recipient.pub" -o "$RUNNER_TEMP/image.zip.age" "$archive"
-      - if: steps.compile.outputs.timed_out != 'true'
+      - if: steps.compile.outputs.timed_out != 'true' && !inputs.diag_only
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: emulator-image-encrypted

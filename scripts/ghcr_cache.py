@@ -71,6 +71,10 @@ class RegistryError(RuntimeError):
     """Raised on unrecoverable OCI registry errors."""
 
 
+class DigestMismatchError(RegistryError):
+    """Raised on transient truncated/corrupt blob download (safe to retry)."""
+
+
 class _Response:
     def __init__(self, status: int, headers: dict[str, str], body: bytes):
         self.status = status
@@ -222,7 +226,7 @@ class Registry:
                     actual = "sha256:" + h.hexdigest()
                     if expected_digest and actual != expected_digest:
                         tmp_path.unlink(missing_ok=True)
-                        raise RegistryError(
+                        raise DigestMismatchError(
                             f"digest mismatch for {expected_digest}: got {actual}"
                         )
                     os.replace(tmp_path, dest_path)
@@ -265,9 +269,14 @@ class Registry:
                     dest_path=dest_path,
                     expected_digest=expected_digest,
                 )
-            except (OSError, http.client.HTTPException, TimeoutError) as exc:
+            except (OSError, http.client.HTTPException, TimeoutError, DigestMismatchError) as exc:
                 last_err = exc
                 if attempt < 4:
+                    print(
+                        f"retrying {method} {url} after {type(exc).__name__}: {exc} (attempt {attempt + 1}/5)",
+                        file=sys.stderr,
+                        flush=True,
+                    )
                     time.sleep(2**attempt)
                     continue
                 raise RegistryError(f"{method} {url}: {exc}") from exc
@@ -473,6 +482,112 @@ def push_pack(
     return manifest
 
 
+def push_stream_pack(
+    reg: Registry,
+    tag: str,
+    in_stream,
+    *,
+    chunk_bytes: int = 512 * 1024 * 1024,
+    workers: int = 3,
+    temp_dir: Path | None = None,
+    annotations: dict[str, str] | None = None,
+    commit_manifest: bool = True,
+) -> dict:
+    """Read a stream into bounded temp chunks and upload them concurrently.
+
+    Keeps at most ``workers`` chunk files on disk (default 3 x 512 MiB <= 1.5 GiB)
+    while overlapping compression/stdin reads with GHCR uploads. When
+    ``commit_manifest=False``, the manifest dict is returned without calling
+    ``put_manifest`` so callers in a shell pipeline can verify upstream exit
+    status before making the tag visible.
+    """
+    _check_tag(tag)
+    if not reg.push:
+        raise RegistryError("push_stream_pack requires CACHE_PUSH=1")
+    cfg_digest = reg.upload_blob_bytes(EMPTY_CONFIG)
+    max_workers = max(1, int(workers))
+    parent_dir = str(temp_dir) if temp_dir is not None else None
+    layers_by_idx: dict[int, dict] = {}
+    total = 0
+
+    def _upload_part(idx: int, part_path: Path, length: int, digest: str) -> tuple[int, dict]:
+        try:
+            reg.upload_blob_range(part_path, 0, length, digest)
+        finally:
+            part_path.unlink(missing_ok=True)
+        return idx, {
+            "mediaType": PACK_MEDIA_TYPE,
+            "digest": digest,
+            "size": length,
+            "annotations": {"io.padgo.part.index": str(idx)},
+        }
+
+    with tempfile.TemporaryDirectory(prefix=".padgo-push-", dir=parent_dir) as td:
+        tmp_path = Path(td)
+        inflight: set[concurrent.futures.Future[tuple[int, dict]]] = set()
+        idx = 0
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+            while True:
+                # Bound temp disk to <= max_workers chunks before creating the next file.
+                while len(inflight) >= max_workers:
+                    done, inflight = concurrent.futures.wait(
+                        inflight, return_when=concurrent.futures.FIRST_COMPLETED
+                    )
+                    for fut in done:
+                        part_i, layer = fut.result()
+                        layers_by_idx[part_i] = layer
+
+                part_path = tmp_path / f"part-{idx:04d}"
+                h = hashlib.sha256()
+                part_size = 0
+                with part_path.open("wb") as out:
+                    remaining = chunk_bytes
+                    while remaining > 0:
+                        buf = in_stream.read(min(IO_CHUNK, remaining))
+                        if not buf:
+                            break
+                        out.write(buf)
+                        h.update(buf)
+                        n = len(buf)
+                        part_size += n
+                        remaining -= n
+                if part_size == 0:
+                    part_path.unlink(missing_ok=True)
+                    break
+                total += part_size
+                digest = "sha256:" + h.hexdigest()
+                inflight.add(pool.submit(_upload_part, idx, part_path, part_size, digest))
+                idx += 1
+
+            for fut in concurrent.futures.as_completed(inflight):
+                part_i, layer = fut.result()
+                layers_by_idx[part_i] = layer
+
+    if total == 0:
+        raise ValueError(f"refusing to push empty stream for tag: {tag}")
+    layers = [layers_by_idx[i] for i in range(len(layers_by_idx))]
+    manifest: dict = {
+        "schemaVersion": 2,
+        "mediaType": MANIFEST_MEDIA_TYPE,
+        "artifactType": PACK_ARTIFACT_TYPE,
+        "config": {
+            "mediaType": CONFIG_MEDIA_TYPE,
+            "digest": cfg_digest,
+            "size": len(EMPTY_CONFIG),
+        },
+        "layers": layers,
+        "annotations": {
+            "io.padgo.total.size": str(total),
+            "io.padgo.part.count": str(len(layers)),
+            "io.padgo.filename": f"{tag}.tar.zst",
+            **(annotations or {}),
+        },
+    }
+    if commit_manifest:
+        reg.put_manifest(tag, manifest)
+    return manifest
+
+
 def pull_pack(reg: Registry, tag: str, dest_path: Path, *, workers: int = 4) -> int:
     manifest = reg.get_manifest(tag)
     if manifest is None:
@@ -511,6 +626,68 @@ def pull_pack(reg: Registry, tag: str, dest_path: Path, *, workers: int = 4) -> 
         if written != expected:
             raise RegistryError(f"assembled size mismatch for {tag}: {written} != {expected}")
         os.replace(assembled, dest_path)
+    return written
+
+
+def pull_stream_pack(
+    reg: Registry,
+    tag: str,
+    out_stream,
+    *,
+    temp_dir: Path | None = None,
+    prefetch: int = 3,
+) -> int:
+    """Download and verify layers sequentially with a bounded prefetch window.
+
+    Keeps up to ``prefetch`` chunks in flight (default 3 x 512 MiB <= 1.5 GiB
+    temp disk) so GHCR/CDN RTT overlaps with zstd/tar extraction, while
+    preserving exact layer order, per-layer SHA-256 verification, and HTTP
+    retry safety.
+    """
+    manifest = reg.get_manifest(tag)
+    if manifest is None:
+        raise RegistryError(f"pack tag not found: {tag}")
+    layers = manifest.get("layers") or []
+    if not layers:
+        raise RegistryError(f"pack tag has no layers: {tag}")
+
+    window = max(1, min(int(prefetch), len(layers)))
+    written = 0
+    parent_dir = str(temp_dir) if temp_dir is not None else None
+    with tempfile.TemporaryDirectory(prefix=".padgo-stream-", dir=parent_dir) as td:
+        tmp_root = Path(td)
+
+        def _fetch(i: int) -> Path:
+            dest = tmp_root / f"part-{i:04d}"
+            reg.download_blob_file(layers[i]["digest"], dest)
+            return dest
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=window) as pool:
+            inflight: dict[int, concurrent.futures.Future[Path]] = {}
+            next_submit = 0
+            while next_submit < window:
+                inflight[next_submit] = pool.submit(_fetch, next_submit)
+                next_submit += 1
+            for i in range(len(layers)):
+                part = inflight.pop(i).result()
+                if next_submit < len(layers):
+                    inflight[next_submit] = pool.submit(_fetch, next_submit)
+                    next_submit += 1
+                try:
+                    with part.open("rb") as inp:
+                        while True:
+                            buf = inp.read(IO_CHUNK)
+                            if not buf:
+                                break
+                            out_stream.write(buf)
+                            written += len(buf)
+                    out_stream.flush()
+                finally:
+                    part.unlink(missing_ok=True)
+
+    expected = int((manifest.get("annotations") or {}).get("io.padgo.total.size", written))
+    if written != expected:
+        raise RegistryError(f"streamed size mismatch for {tag}: {written} != {expected}")
     return written
 
 
@@ -580,9 +757,21 @@ def main(argv: list[str] | None = None) -> int:
     p_push.add_argument("file", type=Path)
     p_push.add_argument("--annotation", action="append", default=[])
 
+    p_push_stream = sub.add_parser("push-stream")
+    p_push_stream.add_argument("tag")
+    p_push_stream.add_argument("--annotation", action="append", default=[])
+    p_push_stream.add_argument("--manifest-out", type=Path, default=None)
+
+    p_put_manifest = sub.add_parser("put-manifest")
+    p_put_manifest.add_argument("tag")
+    p_put_manifest.add_argument("src", type=Path)
+
     p_pull = sub.add_parser("pull")
     p_pull.add_argument("tag")
     p_pull.add_argument("dest", type=Path)
+
+    p_pull_stream = sub.add_parser("pull-stream")
+    p_pull_stream.add_argument("tag")
 
     p_get_idx = sub.add_parser("get-index")
     p_get_idx.add_argument("tag")
@@ -595,6 +784,10 @@ def main(argv: list[str] | None = None) -> int:
     p_app_idx = sub.add_parser("append-index")
     p_app_idx.add_argument("tag")
     p_app_idx.add_argument("pack_tag")
+
+    p_rm_idx = sub.add_parser("remove-index")
+    p_rm_idx.add_argument("tag")
+    p_rm_idx.add_argument("pack_tag")
 
     sub.add_parser("list")
 
@@ -626,10 +819,66 @@ def main(argv: list[str] | None = None) -> int:
             f"{manifest['annotations']['io.padgo.total.size']} bytes"
         )
         return 0
+    if args.cmd == "push-stream":
+        reg = _env_registry()
+        annotations = {}
+        for item in args.annotation:
+            k, sep, v = item.partition("=")
+            if not sep:
+                raise SystemExit(f"invalid --annotation (expected k=v): {item!r}")
+            annotations[k] = v
+        tmp_env = os.environ.get("RUNNER_TEMP", "").strip()
+        temp_dir = Path(tmp_env) / "padgo-cache" if tmp_env else None
+        if temp_dir is not None:
+            temp_dir.mkdir(parents=True, exist_ok=True)
+        stream_workers = int(os.environ.get("CACHE_UPLOAD_WORKERS", "3"))
+        commit = args.manifest_out is None
+        manifest = push_stream_pack(
+            reg,
+            args.tag,
+            sys.stdin.buffer,
+            chunk_bytes=chunk_bytes,
+            workers=stream_workers,
+            temp_dir=temp_dir,
+            annotations=annotations,
+            commit_manifest=commit,
+        )
+        if args.manifest_out is not None:
+            args.manifest_out.parent.mkdir(parents=True, exist_ok=True)
+            args.manifest_out.write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n")
+            print(
+                f"uploaded {args.tag}: {len(manifest['layers'])} part(s), "
+                f"{manifest['annotations']['io.padgo.total.size']} bytes "
+                f"(manifest staged at {args.manifest_out})"
+            )
+        else:
+            print(
+                f"pushed {args.tag}: {len(manifest['layers'])} part(s), "
+                f"{manifest['annotations']['io.padgo.total.size']} bytes"
+            )
+        return 0
+    if args.cmd == "put-manifest":
+        reg = _env_registry()
+        manifest = json.loads(args.src.read_text())
+        reg.put_manifest(args.tag, manifest)
+        print(f"committed manifest {args.tag}: {len(manifest.get('layers') or [])} part(s)")
+        return 0
     if args.cmd == "pull":
         reg = _env_registry(force_read_only=True)
         size = pull_pack(reg, args.tag, args.dest, workers=workers)
         print(f"pulled {args.tag}: {size} bytes -> {args.dest}")
+        return 0
+    if args.cmd == "pull-stream":
+        reg = _env_registry(force_read_only=True)
+        tmp_env = os.environ.get("RUNNER_TEMP", "").strip()
+        temp_dir = Path(tmp_env) / "padgo-cache" if tmp_env else None
+        if temp_dir is not None:
+            temp_dir.mkdir(parents=True, exist_ok=True)
+        prefetch = int(os.environ.get("CACHE_PREFETCH", "3"))
+        size = pull_stream_pack(
+            reg, args.tag, sys.stdout.buffer, temp_dir=temp_dir, prefetch=prefetch
+        )
+        print(f"streamed {args.tag}: {size} bytes", file=sys.stderr)
         return 0
     if args.cmd == "get-index":
         reg = _env_registry(force_read_only=True)
@@ -652,6 +901,18 @@ def main(argv: list[str] | None = None) -> int:
             data["packs"].append(args.pack_tag)
         put_index(reg, args.tag, data)
         print(f"index {args.tag} now lists {len(data['packs'])} pack(s)")
+        return 0
+    if args.cmd == "remove-index":
+        reg = _env_registry()
+        _check_tag(args.pack_tag)
+        data = get_index(reg, args.tag)
+        before = len(data["packs"])
+        data["packs"] = [p for p in data["packs"] if p != args.pack_tag]
+        if len(data["packs"]) != before:
+            put_index(reg, args.tag, data)
+            print(f"removed {args.pack_tag}; index {args.tag} now lists {len(data['packs'])} pack(s)")
+        else:
+            print(f"{args.pack_tag} not present in index {args.tag} ({before} pack(s))")
         return 0
     raise SystemExit(f"unknown command: {args.cmd}")
 
