@@ -10,7 +10,7 @@ sudo mkdir -p "$group"
 # kernel memory.high throttle stalls (565k observed in run 51476532632).
 echo $((13*1024*1024*1024)) | sudo tee "$group/memory.max"
 echo $((11*1024*1024*1024)) | sudo tee "$group/memory.high"
-sudo sysctl -w vm.swappiness=160
+sudo sysctl -w vm.swappiness=160 vm.page-cluster=0
 echo 1 | sudo tee "$group/memory.oom.group"
 report() {
   for stat in memory.peak memory.swap.peak memory.events; do
@@ -30,6 +30,6 @@ trap 'kill "$monitor" 2>/dev/null || true; report' EXIT
   # shellcheck disable=SC1091
   source build/envsetup.sh
   lunch custom_padgo_x86_64 cp4a userdebug
-  unset ANDROID_JAVA_HOME
+  unset ANDROID_JAVA_HOME JAVA_HOME JDK_HOME JRE_HOME
   m -j2 nothing
 )

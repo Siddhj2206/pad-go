@@ -42,27 +42,28 @@ def clamp_sources(root: Path, *, epoch: int = SOURCE_EPOCH, skip_dirs: tuple[str
     failed = 0
     sample_errors: list[str] = []
     ts_ns = epoch * ONE_SECOND_NS
-    dirs_to_clamp: list[Path] = []
-    stack: list[Path] = []
+    ts_tup = (ts_ns, ts_ns)
+    dirs_to_clamp: list[str] = []
+    stack: list[str] = []
+    utime = os.utime
 
-    def _utime(path: str | Path) -> None:
+    def _utime(path: str) -> None:
         nonlocal touched, failed
         try:
-            os.utime(path, ns=(ts_ns, ts_ns), follow_symlinks=False)
+            utime(path, ns=ts_tup, follow_symlinks=False)
             touched += 1
         except (FileNotFoundError, PermissionError, NotImplementedError, OSError) as exc:
             failed += 1
             if len(sample_errors) < 10:
                 sample_errors.append(f"{path}: {exc}")
 
-    with os.scandir(root) as it:
+    with os.scandir(str(root)) as it:
         for entry in it:
             if entry.name in skip:
                 continue
             if entry.is_dir(follow_symlinks=False):
-                p = Path(entry.path)
-                stack.append(p)
-                dirs_to_clamp.append(p)
+                stack.append(entry.path)
+                dirs_to_clamp.append(entry.path)
             else:
                 _utime(entry.path)
 
@@ -72,9 +73,8 @@ def clamp_sources(root: Path, *, epoch: int = SOURCE_EPOCH, skip_dirs: tuple[str
             with os.scandir(cur) as it:
                 for entry in it:
                     if entry.is_dir(follow_symlinks=False):
-                        p = Path(entry.path)
-                        stack.append(p)
-                        dirs_to_clamp.append(p)
+                        stack.append(entry.path)
+                        dirs_to_clamp.append(entry.path)
                     else:
                         _utime(entry.path)
         except (FileNotFoundError, PermissionError, NotADirectoryError) as exc:

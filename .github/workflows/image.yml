@@ -31,6 +31,10 @@ on:
         description: Optional checkpoint pack tag to remove from the index before restoring
         type: string
         default: ''
+      compact_cache:
+        description: Compact existing cache packs into one deduplicated pack (skip_graph=true) and exit
+        type: boolean
+        default: false
 permissions:
   contents: read
   packages: write
@@ -103,9 +107,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/android"
           free_mb=$(df -Pm "$RUNNER_TEMP" | awk 'END{print $4}')
           truncate -s "$((free_mb-6144))M" "$RUNNER_TEMP/disk"
-          mkfs.btrfs -q "$RUNNER_TEMP/disk"
+          mkfs.btrfs -m single -q "$RUNNER_TEMP/disk"
           # Keep zstd:3 during repo sync (97G/101G observed on run 51476532632).
-          sudo mount -o loop,compress-force=zstd:3,noatime "$RUNNER_TEMP/disk" "$RUNNER_TEMP/android"
+          sudo mount -o loop,compress-force=zstd:3,noatime,commit=60 "$RUNNER_TEMP/disk" "$RUNNER_TEMP/android"
           sudo chown "$USER" "$RUNNER_TEMP/android"
           df -h "$RUNNER_TEMP/android"
       - name: Initialize and sync official PixelOS manifest
@@ -135,7 +139,7 @@ jobs:
           sudo btrfs filesystem sync .
           sudo fstrim -v .
           # Existing source stays zstd:3; new out/ writes use lighter zstd:1.
-          sudo mount -o remount,compress=zstd:1,noatime "$RUNNER_TEMP/android"
+          sudo mount -o remount,compress=zstd:1,noatime,commit=60 "$RUNNER_TEMP/android"
           df -h .
           sudo btrfs filesystem usage . || true
       - id: key
@@ -225,43 +229,46 @@ jobs:
       - name: Start async disk cleanup and install tools
         run: |
           nohup sudo bash -c '
-            rm -rf /usr/share/dotnet &
-            rm -rf /usr/local/lib/android &
-            rm -rf /opt/ghc &
-            rm -rf /usr/local/share/powershell &
-            rm -rf /usr/lib/swift &
-            rm -rf /opt/hostedtoolcache/CodeQL &
-            rm -rf /usr/local/share/chromium &
-            rm -rf /opt/hostedtoolcache/go &
-            rm -rf /opt/hostedtoolcache/node &
-            rm -rf /opt/hostedtoolcache/Ruby &
-            rm -rf /opt/hostedtoolcache/PyPy &
-            rm -rf /usr/local/share/boost &
-            rm -rf /usr/local/share/vcpkg &
-            rm -rf /usr/local/lib/node_modules &
-            rm -rf /usr/local/aws-cli &
-            rm -rf /usr/share/sbt &
-            rm -rf /usr/lib/jvm &
-            rm -rf /usr/local/julia* &
-            rm -rf /opt/az &
-            rm -rf /usr/lib/google-cloud-sdk &
-            rm -rf /usr/share/miniconda* &
-            rm -rf /usr/share/gradle* &
-            rm -rf /usr/share/apache-maven* &
-            rm -rf /usr/share/kotlin* &
-            rm -rf /usr/lib/mono &
-            rm -rf /opt/microsoft &
-            rm -rf /opt/pipx &
-            rm -rf /usr/local/graalvm* &
-            rm -rf /usr/local/share/chromedriver* &
-            rm -rf /usr/local/share/gecko_driver &
-            rm -rf /usr/local/share/edge_driver &
-            rm -rf /usr/local/share/firefox* &
-            rm -rf /usr/local/share/phantomjs* &
-            rm -rf /usr/share/man &
-            rm -rf /usr/share/doc &
-            rm -f /usr/local/bin/minikube /usr/local/bin/kubectl /usr/local/bin/helm /usr/local/bin/terraform /usr/local/bin/packer &
-            wait
+            printf "%s\n" \
+              /usr/share/dotnet \
+              /usr/local/lib/android \
+              /opt/ghc \
+              /usr/local/share/powershell \
+              /usr/lib/swift \
+              /opt/hostedtoolcache/CodeQL \
+              /usr/local/share/chromium \
+              /opt/hostedtoolcache/go \
+              /opt/hostedtoolcache/node \
+              /opt/hostedtoolcache/Ruby \
+              /opt/hostedtoolcache/PyPy \
+              /usr/local/share/boost \
+              /usr/local/share/vcpkg \
+              /usr/local/lib/node_modules \
+              /usr/local/aws-cli \
+              /usr/share/sbt \
+              /usr/lib/jvm \
+              /usr/local/julia* \
+              /opt/az \
+              /usr/lib/google-cloud-sdk \
+              /usr/share/miniconda* \
+              /usr/share/gradle* \
+              /usr/share/apache-maven* \
+              /usr/share/kotlin* \
+              /usr/lib/mono \
+              /opt/microsoft \
+              /opt/pipx \
+              /usr/local/graalvm* \
+              /usr/local/share/chromedriver* \
+              /usr/local/share/gecko_driver \
+              /usr/local/share/edge_driver \
+              /usr/local/share/firefox* \
+              /usr/local/share/phantomjs* \
+              /usr/local/bin/minikube \
+              /usr/local/bin/kubectl \
+              /usr/local/bin/helm \
+              /usr/local/bin/terraform \
+              /usr/local/bin/packer \
+            | xargs -r -P4 rm -rf
             docker image prune -af 2>/dev/null || true
           ' </dev/null >/dev/null 2>&1 &
           echo $! > "$RUNNER_TEMP/cleanup.pid"
@@ -273,6 +280,14 @@ jobs:
       - name: Prepare workspace and pull pinned manifest
         run: |
           python3 scripts/ghcr_cache.py pull "revisions-${CACHE_KEY}" "$RUNNER_TEMP/revisions.xml"
+          if ! sudo modprobe zram; then
+            sudo apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)" || echo "No extra modules available"
+          fi
+          if sudo modprobe zram && zdev=$(sudo zramctl --find --size 12G --algorithm zstd); then
+            sudo mkswap "$zdev"
+            sudo swapon -p 100 "$zdev"
+            sudo sysctl -w vm.page-cluster=0 vm.swappiness=100 || true
+          fi
           if [[ -f "$RUNNER_TEMP/cleanup.pid" ]]; then
             pid=$(cat "$RUNNER_TEMP/cleanup.pid")
             while kill -0 "$pid" 2>/dev/null; do sleep 1; done
@@ -281,15 +296,8 @@ jobs:
           free_mb=$(df -Pm "$RUNNER_TEMP" | awk 'END{print $4}')
           truncate -s "$((free_mb-6144))M" "$RUNNER_TEMP/disk"
           mkfs.btrfs -m single -q "$RUNNER_TEMP/disk"
-          sudo mount -o loop,compress-force=zstd:3,noatime "$RUNNER_TEMP/disk" "$RUNNER_TEMP/android"
+          sudo mount -o loop,compress-force=zstd:3,noatime,commit=60 "$RUNNER_TEMP/disk" "$RUNNER_TEMP/android"
           sudo chown "$USER" "$RUNNER_TEMP/android"
-          if ! sudo modprobe zram; then
-            sudo apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)" || echo "No extra modules available"
-          fi
-          if sudo modprobe zram && zdev=$(sudo zramctl --find --size 12G --algorithm zstd); then
-            sudo mkswap "$zdev"
-            sudo swapon -p 100 "$zdev"
-          fi
           df -h "$RUNNER_TEMP/android" "$RUNNER_TEMP"
       - name: Sync pinned PixelOS sources
         working-directory: ${{ runner.temp }}/android
@@ -346,44 +354,49 @@ jobs:
           persist-credentials: false
       - name: Start async disk cleanup and install tools
         run: |
+          # Throttle deletion to 4 workers (matching runner vCPUs) and skip tiny
+          # man/doc trees to avoid 35-way ext4 journal contention during apt-get.
           nohup sudo bash -c '
-            rm -rf /usr/share/dotnet &
-            rm -rf /usr/local/lib/android &
-            rm -rf /opt/ghc &
-            rm -rf /usr/local/share/powershell &
-            rm -rf /usr/lib/swift &
-            rm -rf /opt/hostedtoolcache/CodeQL &
-            rm -rf /usr/local/share/chromium &
-            rm -rf /opt/hostedtoolcache/go &
-            rm -rf /opt/hostedtoolcache/node &
-            rm -rf /opt/hostedtoolcache/Ruby &
-            rm -rf /opt/hostedtoolcache/PyPy &
-            rm -rf /usr/local/share/boost &
-            rm -rf /usr/local/share/vcpkg &
-            rm -rf /usr/local/lib/node_modules &
-            rm -rf /usr/local/aws-cli &
-            rm -rf /usr/share/sbt &
-            rm -rf /usr/lib/jvm &
-            rm -rf /usr/local/julia* &
-            rm -rf /opt/az &
-            rm -rf /usr/lib/google-cloud-sdk &
-            rm -rf /usr/share/miniconda* &
-            rm -rf /usr/share/gradle* &
-            rm -rf /usr/share/apache-maven* &
-            rm -rf /usr/share/kotlin* &
-            rm -rf /usr/lib/mono &
-            rm -rf /opt/microsoft &
-            rm -rf /opt/pipx &
-            rm -rf /usr/local/graalvm* &
-            rm -rf /usr/local/share/chromedriver* &
-            rm -rf /usr/local/share/gecko_driver &
-            rm -rf /usr/local/share/edge_driver &
-            rm -rf /usr/local/share/firefox* &
-            rm -rf /usr/local/share/phantomjs* &
-            rm -rf /usr/share/man &
-            rm -rf /usr/share/doc &
-            rm -f /usr/local/bin/minikube /usr/local/bin/kubectl /usr/local/bin/helm /usr/local/bin/terraform /usr/local/bin/packer &
-            wait
+            printf "%s\n" \
+              /usr/share/dotnet \
+              /usr/local/lib/android \
+              /opt/ghc \
+              /usr/local/share/powershell \
+              /usr/lib/swift \
+              /opt/hostedtoolcache/CodeQL \
+              /usr/local/share/chromium \
+              /opt/hostedtoolcache/go \
+              /opt/hostedtoolcache/node \
+              /opt/hostedtoolcache/Ruby \
+              /opt/hostedtoolcache/PyPy \
+              /usr/local/share/boost \
+              /usr/local/share/vcpkg \
+              /usr/local/lib/node_modules \
+              /usr/local/aws-cli \
+              /usr/share/sbt \
+              /usr/lib/jvm \
+              /usr/local/julia* \
+              /opt/az \
+              /usr/lib/google-cloud-sdk \
+              /usr/share/miniconda* \
+              /usr/share/gradle* \
+              /usr/share/apache-maven* \
+              /usr/share/kotlin* \
+              /usr/lib/mono \
+              /opt/microsoft \
+              /opt/pipx \
+              /usr/local/graalvm* \
+              /usr/local/share/chromedriver* \
+              /usr/local/share/gecko_driver \
+              /usr/local/share/edge_driver \
+              /usr/local/share/firefox* \
+              /usr/local/share/phantomjs* \
+              /usr/local/bin/minikube \
+              /usr/local/bin/kubectl \
+              /usr/local/bin/helm \
+              /usr/local/bin/terraform \
+              /usr/local/bin/packer \
+            | xargs -r -P4 rm -rf
             docker image prune -af 2>/dev/null || true
           ' </dev/null >/dev/null 2>&1 &
           echo $! > "$RUNNER_TEMP/cleanup.pid"
@@ -395,6 +408,16 @@ jobs:
       - name: Prepare workspace and pull pinned manifest
         run: |
           python3 scripts/ghcr_cache.py pull "revisions-${CACHE_KEY}" "$RUNNER_TEMP/revisions.xml"
+          # Enable zram swap and tune page-cluster=0 while async cleanup finishes;
+          # default page-cluster=3 reads 8 pages per random Ninja swap-in fault.
+          if ! sudo modprobe zram; then
+            sudo apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)" || echo "No extra modules available"
+          fi
+          if sudo modprobe zram && zdev=$(sudo zramctl --find --size 12G --algorithm zstd); then
+            sudo mkswap "$zdev"
+            sudo swapon -p 100 "$zdev"
+            sudo sysctl -w vm.page-cluster=0 vm.swappiness=100 || true
+          fi
           if [[ -f "$RUNNER_TEMP/cleanup.pid" ]]; then
             pid=$(cat "$RUNNER_TEMP/cleanup.pid")
             while kill -0 "$pid" 2>/dev/null; do sleep 1; done
@@ -404,17 +427,9 @@ jobs:
           truncate -s "$((free_mb-6144))M" "$RUNNER_TEMP/disk"
           # Disposable CI loopback: -m single saves ~3-4 GiB vs default DUP metadata.
           mkfs.btrfs -m single -q "$RUNNER_TEMP/disk"
-          # Keep compress-force=zstd:3 through build so out/ fits comfortably in 101G.
-          sudo mount -o loop,compress-force=zstd:3,noatime "$RUNNER_TEMP/disk" "$RUNNER_TEMP/android"
+          # Keep compress-force=zstd:3 through build; commit=60 cuts metadata flush stalls.
+          sudo mount -o loop,compress-force=zstd:3,noatime,commit=60 "$RUNNER_TEMP/disk" "$RUNNER_TEMP/android"
           sudo chown "$USER" "$RUNNER_TEMP/android"
-          # Enable zram swap without carving 10G off the workspace loopback disk.
-          if ! sudo modprobe zram; then
-            sudo apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)" || echo "No extra modules available"
-          fi
-          if sudo modprobe zram && zdev=$(sudo zramctl --find --size 12G --algorithm zstd); then
-            sudo mkswap "$zdev"
-            sudo swapon -p 100 "$zdev"
-          fi
           df -h "$RUNNER_TEMP/android" "$RUNNER_TEMP"
       - name: Sync pinned PixelOS sources
         working-directory: ${{ runner.temp }}/android
@@ -457,6 +472,7 @@ jobs:
           RESTORE_SLICES: ${{ inputs.mode == 'parallel' && '1' || '0' }}
           DIAG_ONLY: ${{ inputs.diag_only && '1' || '0' }}
           DROP_PACK: ${{ inputs.drop_pack || '' }}
+          COMPACT_CACHE: ${{ inputs.compact_cache && '1' || '0' }}
         run: bash "$GITHUB_WORKSPACE/emulator/build_checkpoint.sh"
       - name: Report checkpoint resume command
         if: steps.compile.outputs.timed_out == 'true'
@@ -472,15 +488,21 @@ jobs:
             echo "\`\`\`"
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Verify and encrypt emulator image
-        if: steps.compile.outputs.timed_out != 'true' && !inputs.diag_only
+        if: steps.compile.outputs.timed_out != 'true' && !inputs.diag_only && !inputs.compact_cache
         working-directory: ${{ runner.temp }}/android
         run: |
           archive="out/target/product/emu64x/sdk-repo-linux-system-images.zip"
-          unzip -tq "$archive"
-          sha256sum "$archive"
-          unzip -Z1 "$archive" | grep -E '/(system.img|vendor.img|kernel-ranchu|ramdisk.img)$'
+          unzip -tq "$archive" &
+          unzip_pid=$!
+          sha256sum "$archive" &
+          sha_pid=$!
+          unzip -Z1 "$archive" | grep -E '/(system.img|vendor.img|kernel-ranchu|ramdisk.img)$' &
+          list_pid=$!
           age -R "$GITHUB_WORKSPACE/emulator/image-recipient.pub" -o "$RUNNER_TEMP/image.zip.age" "$archive"
-      - if: steps.compile.outputs.timed_out != 'true' && !inputs.diag_only
+          wait "$unzip_pid"
+          wait "$sha_pid"
+          wait "$list_pid"
+      - if: steps.compile.outputs.timed_out != 'true' && !inputs.diag_only && !inputs.compact_cache
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: emulator-image-encrypted
