@@ -303,6 +303,31 @@ class GHCRCacheTests(unittest.TestCase):
             self.assertEqual(got, len(payload))
             self.assertEqual(out.getvalue(), payload)
 
+    def test_pull_stream_in_memory_retries_truncated_blob(self):
+        payload = b"ram-prefetch-retry-" * 140
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "pack.tar.zst"
+            src.write_bytes(payload)
+            writer = Registry(
+                f"127.0.0.1:{self.srv.port}/o/r", user="ci", token="secret", push=True
+            )
+            manifest = push_pack(writer, "ckpt-ram-retry", src, chunk_bytes=512, workers=2)
+            self.srv.fail_blob_once.add(manifest["layers"][1]["digest"])
+            reader = Registry(
+                f"127.0.0.1:{self.srv.port}/o/r", user="ci", token="secret", push=False
+            )
+            # Empty temp dir proves zero disk chunks were created for in-memory prefetch.
+            ram_td = Path(td) / "empty"
+            ram_td.mkdir()
+            stream_buf = io.BytesIO()
+            streamed = pull_stream_pack(
+                reader, "ckpt-ram-retry", stream_buf, temp_dir=ram_td, prefetch=3, in_memory=True
+            )
+            self.assertEqual(streamed, len(payload))
+            self.assertEqual(stream_buf.getvalue(), payload)
+            self.assertFalse(self.srv.fail_blob_once)
+            self.assertEqual(list(ram_td.iterdir()), [])
+
     def test_read_only_blocks_writes(self):
         reader = Registry(
             f"127.0.0.1:{self.srv.port}/o/r", user="ci", token="secret", push=False
@@ -324,8 +349,10 @@ class GHCRCacheTests(unittest.TestCase):
         writer = Registry(
             f"127.0.0.1:{self.srv.port}/o/r", user="ci", token="secret", push=True
         )
-        put_index(writer, "idx-1", {"packs": ["ckpt-a", "ckpt-b"]})
-        self.assertEqual(get_index(reader, "idx-1"), {"packs": ["ckpt-a", "ckpt-b"]})
+        put_index(writer, "idx-1", {"packs": ["ckpt-a", "ckpt-b"], "skip_graph": True})
+        self.assertEqual(
+            get_index(reader, "idx-1"), {"packs": ["ckpt-a", "ckpt-b"], "skip_graph": True}
+        )
         env = {
             "CACHE_REPO": f"127.0.0.1:{self.srv.port}/o/r",
             "CACHE_PUSH": "1",
@@ -335,7 +362,7 @@ class GHCRCacheTests(unittest.TestCase):
         with mock.patch.dict(os.environ, env, clear=False):
             rc = ghcr_main(["remove-index", "idx-1", "ckpt-a"])
         self.assertEqual(rc, 0)
-        self.assertEqual(get_index(reader, "idx-1"), {"packs": ["ckpt-b"]})
+        self.assertEqual(get_index(reader, "idx-1"), {"packs": ["ckpt-b"], "skip_graph": True})
 
 
 if __name__ == "__main__":

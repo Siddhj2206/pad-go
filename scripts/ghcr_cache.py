@@ -43,7 +43,7 @@ CONFIG_MEDIA_TYPE = "application/vnd.oci.empty.v1+json"
 MANIFEST_MEDIA_TYPE = "application/vnd.oci.image.manifest.v1+json"
 EMPTY_CONFIG = b"{}"
 EMPTY_CONFIG_DIGEST = "sha256:" + hashlib.sha256(EMPTY_CONFIG).hexdigest()
-IO_CHUNK = 1024 * 1024
+IO_CHUNK = 4 * 1024 * 1024
 TAG_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$")
 RETRY_STATUSES = {429, 500, 502, 503, 504}
 REDIRECT_STATUSES = {301, 302, 303, 307, 308}
@@ -233,6 +233,12 @@ class Registry:
                     return _Response(status, resp_headers, b"")
 
                 data = raw_resp.read()
+                if expected_digest and status == 200:
+                    actual = _sha256_bytes(data)
+                    if actual != expected_digest:
+                        raise DigestMismatchError(
+                            f"digest mismatch for {expected_digest}: got {actual}"
+                        )
                 return _Response(status, resp_headers, data)
             finally:
                 conn.close()
@@ -400,9 +406,12 @@ class Registry:
         )
 
     def download_blob_bytes(self, digest: str) -> bytes:
-        resp = self.request("GET", self._base_url(f"blobs/{digest}"), ok=(200,))
-        if _sha256_bytes(resp.body) != digest:
-            raise RegistryError(f"digest mismatch downloading {digest}")
+        resp = self.request(
+            "GET",
+            self._base_url(f"blobs/{digest}"),
+            ok=(200,),
+            expected_digest=digest,
+        )
         return resp.body
 
     def download_blob_file(self, digest: str, dest: Path) -> None:
@@ -629,6 +638,9 @@ def pull_pack(reg: Registry, tag: str, dest_path: Path, *, workers: int = 4) -> 
     return written
 
 
+MAX_RAM_LAYER_BYTES = 1024 * 1024 * 1024
+
+
 def pull_stream_pack(
     reg: Registry,
     tag: str,
@@ -636,13 +648,15 @@ def pull_stream_pack(
     *,
     temp_dir: Path | None = None,
     prefetch: int = 3,
+    in_memory: bool = True,
 ) -> int:
     """Download and verify layers sequentially with a bounded prefetch window.
 
-    Keeps up to ``prefetch`` chunks in flight (default 3 x 512 MiB <= 1.5 GiB
-    temp disk) so GHCR/CDN RTT overlaps with zstd/tar extraction, while
-    preserving exact layer order, per-layer SHA-256 verification, and HTTP
-    retry safety.
+    When ``in_memory=True`` (default), layers up to 1 GiB are downloaded,
+    SHA-256 verified, and streamed directly from RAM (<=1.5 GiB for 3 x 512 MiB
+    chunks, well within the runner's ~14 GiB free RAM before Ninja starts),
+    eliminating double SSD write/read I/O on the temp filesystem. Oversized
+    layers or ``in_memory=False`` automatically fall back to ``temp_dir``.
     """
     manifest = reg.get_manifest(tag)
     if manifest is None:
@@ -657,33 +671,49 @@ def pull_stream_pack(
     with tempfile.TemporaryDirectory(prefix=".padgo-stream-", dir=parent_dir) as td:
         tmp_root = Path(td)
 
-        def _fetch(i: int) -> Path:
+        def _fetch(i: int) -> bytes | Path:
+            layer = layers[i]
+            size_hint = int(layer.get("size") or 0)
+            if in_memory and (0 < size_hint <= MAX_RAM_LAYER_BYTES):
+                return reg.download_blob_bytes(layer["digest"])
             dest = tmp_root / f"part-{i:04d}"
-            reg.download_blob_file(layers[i]["digest"], dest)
+            reg.download_blob_file(layer["digest"], dest)
             return dest
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=window) as pool:
-            inflight: dict[int, concurrent.futures.Future[Path]] = {}
+            inflight: dict[int, concurrent.futures.Future[bytes | Path]] = {}
             next_submit = 0
             while next_submit < window:
                 inflight[next_submit] = pool.submit(_fetch, next_submit)
                 next_submit += 1
             for i in range(len(layers)):
-                part = inflight.pop(i).result()
+                item = inflight.pop(i).result()
                 if next_submit < len(layers):
                     inflight[next_submit] = pool.submit(_fetch, next_submit)
                     next_submit += 1
-                try:
-                    with part.open("rb") as inp:
-                        while True:
-                            buf = inp.read(IO_CHUNK)
-                            if not buf:
-                                break
-                            out_stream.write(buf)
-                            written += len(buf)
+                if isinstance(item, bytes):
+                    view = memoryview(item)
+                    pos = 0
+                    total_len = len(view)
+                    while pos < total_len:
+                        end = min(pos + IO_CHUNK, total_len)
+                        out_stream.write(view[pos:end])
+                        pos = end
+                    written += total_len
                     out_stream.flush()
-                finally:
-                    part.unlink(missing_ok=True)
+                    del view, item
+                else:
+                    try:
+                        with item.open("rb") as inp:
+                            while True:
+                                buf = inp.read(IO_CHUNK)
+                                if not buf:
+                                    break
+                                out_stream.write(buf)
+                                written += len(buf)
+                        out_stream.flush()
+                    finally:
+                        item.unlink(missing_ok=True)
 
     expected = int((manifest.get("annotations") or {}).get("io.padgo.total.size", written))
     if written != expected:
@@ -875,8 +905,14 @@ def main(argv: list[str] | None = None) -> int:
         if temp_dir is not None:
             temp_dir.mkdir(parents=True, exist_ok=True)
         prefetch = int(os.environ.get("CACHE_PREFETCH", "3"))
+        in_memory = os.environ.get("CACHE_RAM_PREFETCH", "1") != "0"
         size = pull_stream_pack(
-            reg, args.tag, sys.stdout.buffer, temp_dir=temp_dir, prefetch=prefetch
+            reg,
+            args.tag,
+            sys.stdout.buffer,
+            temp_dir=temp_dir,
+            prefetch=prefetch,
+            in_memory=in_memory,
         )
         print(f"streamed {args.tag}: {size} bytes", file=sys.stderr)
         return 0

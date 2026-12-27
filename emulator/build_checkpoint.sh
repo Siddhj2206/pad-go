@@ -151,13 +151,24 @@ if [[ "${RESTORE_CACHE:-1}" == "1" ]]; then
     find prebuilts/clang -newermt "2020-01-02" -ls 2>/dev/null | head -n 20 || true
   fi
   echo "::endgroup::"
-  restore_pack "$GRAPH_TAG"
   index_json="$TMP_DIR/${INDEX_TAG}.json"
   if [[ -n "${DROP_PACK:-}" && "$CACHE_PUSH" == "1" ]]; then
     echo "Removing pack ${DROP_PACK} from ${INDEX_TAG}..."
     cache_cli remove-index "$INDEX_TAG" "$DROP_PACK"
   fi
   cache_cli get-index "$INDEX_TAG" "$index_json"
+  skip_graph=$(python3 - "$index_json" <<'PY'
+import json, sys
+from pathlib import Path
+data = json.loads(Path(sys.argv[1]).read_text())
+print("1" if data.get("skip_graph") else "0")
+PY
+)
+  if [[ "$skip_graph" == "1" ]]; then
+    echo "Index sets skip_graph=true; skipping ${GRAPH_TAG} restore."
+  else
+    restore_pack "$GRAPH_TAG"
+  fi
   mapfile -t packs < <(python3 - "$index_json" <<'PY'
 import json, sys
 from pathlib import Path
@@ -174,12 +185,64 @@ PY
     fi
     restore_pack "$pack"
   done
-  echo "Restored graph + ${#packs[@]} checkpoint pack(s)."
-  du -sh out || true
-  if [[ -f out/.ninja_deps ]]; then
+  echo "Restored $([[ "$skip_graph" == "1" ]] && echo "compacted" || echo "graph") + ${#packs[@]} checkpoint pack(s)."
+  if [[ "${DEBUG_EXPLAIN:-0}" == "1" || "${DIAG_ONLY:-0}" == "1" ]]; then
+    du -sh out || true
+  fi
+  if [[ "${SYNC_DEPS:-0}" == "1" && -f out/.ninja_deps ]]; then
     python3 "$GITHUB_WORKSPACE/emulator/sync_ninja_mtime.py" sync-deps . out/.ninja_deps || true
   fi
   restore_gen_build_prop
+fi
+
+if [[ "${COMPACT_CACHE:-0}" == "1" ]]; then
+  if [[ "$CACHE_PUSH" != "1" ]]; then
+    echo "::error::COMPACT_CACHE=1 requires CACHE_PUSH=1"
+    exit 1
+  fi
+  compact_tag="ckpt-${CACHE_KEY}-compact-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}"
+  manifest_json="$TMP_DIR/${compact_tag}.manifest.json"
+  new_index_json="$TMP_DIR/${INDEX_TAG}.compact.json"
+  echo "::group::Compact cache into ${compact_tag} (streaming, replaces graph + index)"
+  df -h . "$TMP_DIR"
+  if ! (
+    set -o pipefail
+    tar \
+      --format=posix \
+      --exclude='*.lock' \
+      --exclude='*.tmp' \
+      --exclude='out/soong_ui.log*' \
+      --exclude='out/verbose.log*' \
+      --exclude='out/build.trace*' \
+      -cf - out \
+    | zstd -T0 -3 \
+    | cache_cli push-stream "$compact_tag" \
+        --manifest-out "$manifest_json" \
+        --annotation "io.padgo.kind=compact" \
+        --annotation "io.padgo.replaces_graph=true"
+  ); then
+    echo "::error::Cache compaction stream failed; existing index left untouched."
+    rm -f "$manifest_json"
+    exit 1
+  fi
+  cache_cli put-manifest "$compact_tag" "$manifest_json"
+  rm -f "$manifest_json"
+  python3 - "$new_index_json" "$compact_tag" <<'PY'
+import json, sys
+from pathlib import Path
+Path(sys.argv[1]).write_text(
+    json.dumps({"packs": [sys.argv[2]], "skip_graph": True}, sort_keys=True, indent=2) + "\n"
+)
+PY
+  cache_cli put-index "$INDEX_TAG" "$new_index_json"
+  rm -f "$new_index_json"
+  echo "Compacted ${INDEX_TAG} -> [${compact_tag}] (skip_graph=true)."
+  echo "::endgroup::"
+  if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+    echo "timed_out=false" >> "$GITHUB_OUTPUT"
+    echo "checkpoint_tag=${compact_tag}" >> "$GITHUB_OUTPUT"
+  fi
+  exit 0
 fi
 
 marker="${RUNNER_TEMP:-/tmp}/padgo-compile.marker"
