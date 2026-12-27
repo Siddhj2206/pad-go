@@ -661,6 +661,10 @@ def main(argv: list[str] | None = None) -> int:
     p_app_idx.add_argument("tag")
     p_app_idx.add_argument("pack_tag")
 
+    p_rm_idx = sub.add_parser("remove-index")
+    p_rm_idx.add_argument("tag")
+    p_rm_idx.add_argument("pack_tag")
+
     sub.add_parser("list")
 
     args = parser.parse_args(argv)
@@ -726,6 +730,18 @@ def main(argv: list[str] | None = None) -> int:
             data["packs"].append(args.pack_tag)
         put_index(reg, args.tag, data)
         print(f"index {args.tag} now lists {len(data['packs'])} pack(s)")
+        return 0
+    if args.cmd == "remove-index":
+        reg = _env_registry()
+        _check_tag(args.pack_tag)
+        data = get_index(reg, args.tag)
+        before = len(data["packs"])
+        data["packs"] = [p for p in data["packs"] if p != args.pack_tag]
+        if len(data["packs"]) != before:
+            put_index(reg, args.tag, data)
+            print(f"removed {args.pack_tag}; index {args.tag} now lists {len(data['packs'])} pack(s)")
+        else:
+            print(f"{args.pack_tag} not present in index {args.tag} ({before} pack(s))")
         return 0
     raise SystemExit(f"unknown command: {args.cmd}")
 

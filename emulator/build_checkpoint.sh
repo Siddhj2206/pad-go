@@ -153,6 +153,10 @@ if [[ "${RESTORE_CACHE:-1}" == "1" ]]; then
   echo "::endgroup::"
   restore_pack "$GRAPH_TAG"
   index_json="$TMP_DIR/${INDEX_TAG}.json"
+  if [[ -n "${DROP_PACK:-}" && "$CACHE_PUSH" == "1" ]]; then
+    echo "Removing pack ${DROP_PACK} from ${INDEX_TAG}..."
+    cache_cli remove-index "$INDEX_TAG" "$DROP_PACK"
+  fi
   cache_cli get-index "$INDEX_TAG" "$index_json"
   mapfile -t packs < <(python3 - "$index_json" <<'PY'
 import json, sys
@@ -164,6 +168,10 @@ PY
 )
   for pack in "${packs[@]}"; do
     [[ -n "$pack" ]] || continue
+    if [[ -n "${DROP_PACK:-}" && "$pack" == "$DROP_PACK" ]]; then
+      echo "Skipping dropped pack ${pack}."
+      continue
+    fi
     restore_pack "$pack"
   done
   echo "Restored graph + ${#packs[@]} checkpoint pack(s)."
@@ -214,14 +222,20 @@ save_checkpoint() {
   echo "Packing ${file_count} new/updated output file(s) into ${ckpt_tag}..."
   df -h . "$TMP_DIR"
   # Use POSIX pax format to preserve full nanosecond mtimes for Ninja .ninja_deps.
-  tar --format=posix --null --files-from="$list_file" -cf - | zstd -T0 -1 -o "$archive"
+  # Check pipeline status explicitly because callers using `save_checkpoint || ...`
+  # disable `set -e` inside the function body.
+  if ! (set -o pipefail; tar --format=posix --null --files-from="$list_file" -cf - | zstd -T0 -1 -o "$archive"); then
+    echo "::error::Failed to pack ${ckpt_tag}; deleting partial archive and skipping upload."
+    rm -f "$archive" "$list_file"
+    return 1
+  fi
   ls -lh "$archive"
   cache_cli push "$ckpt_tag" "$archive" \
     --annotation "io.padgo.kind=checkpoint" \
     --annotation "io.padgo.slice=${SLICE_NAME}" \
-    --annotation "io.padgo.files=${file_count}"
+    --annotation "io.padgo.files=${file_count}" || { rm -f "$archive" "$list_file"; return 1; }
   rm -f "$archive" "$list_file"
-  cache_cli append-index "$INDEX_TAG" "$ckpt_tag"
+  cache_cli append-index "$INDEX_TAG" "$ckpt_tag" || return 1
   if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
     echo "checkpoint_tag=${ckpt_tag}" >> "$GITHUB_OUTPUT"
   fi

@@ -22,6 +22,10 @@ on:
         description: Run explain diagnostics and build.prop pre-flight only, then exit without compiling emu_img_zip
         type: boolean
         default: false
+      drop_pack:
+        description: Optional checkpoint pack tag to remove from the index before restoring
+        type: string
+        default: ''
 permissions:
   contents: read
   packages: write
@@ -229,6 +233,24 @@ jobs:
             rm -rf /usr/share/sbt &
             rm -rf /usr/lib/jvm &
             rm -rf /usr/local/julia* &
+            rm -rf /opt/az &
+            rm -rf /usr/lib/google-cloud-sdk &
+            rm -rf /usr/share/miniconda* &
+            rm -rf /usr/share/gradle* &
+            rm -rf /usr/share/apache-maven* &
+            rm -rf /usr/share/kotlin* &
+            rm -rf /usr/lib/mono &
+            rm -rf /opt/microsoft &
+            rm -rf /opt/pipx &
+            rm -rf /usr/local/graalvm* &
+            rm -rf /usr/local/share/chromedriver* &
+            rm -rf /usr/local/share/gecko_driver &
+            rm -rf /usr/local/share/edge_driver &
+            rm -rf /usr/local/share/firefox* &
+            rm -rf /usr/local/share/phantomjs* &
+            rm -rf /usr/share/man &
+            rm -rf /usr/share/doc &
+            rm -f /usr/local/bin/minikube /usr/local/bin/kubectl /usr/local/bin/helm /usr/local/bin/terraform /usr/local/bin/packer &
             wait
             docker image prune -af 2>/dev/null || true
           ' </dev/null >/dev/null 2>&1 &
@@ -236,6 +258,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
             age btrfs-progs flex bison libxml2-utils git-lfs gperf zip libncurses-dev zstd
+          sudo apt-get clean || true
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - name: Prepare workspace and pull pinned manifest
         run: |
@@ -246,7 +269,7 @@ jobs:
           fi
           mkdir -p "$RUNNER_TEMP/android"
           free_mb=$(df -Pm "$RUNNER_TEMP" | awk 'END{print $4}')
-          truncate -s "$((free_mb-8192))M" "$RUNNER_TEMP/disk"
+          truncate -s "$((free_mb-6144))M" "$RUNNER_TEMP/disk"
           # Disposable CI loopback: -m single saves ~3-4 GiB vs default DUP metadata.
           mkfs.btrfs -m single -q "$RUNNER_TEMP/disk"
           # Keep compress-force=zstd:3 through build so out/ fits comfortably in 101G.
@@ -300,6 +323,7 @@ jobs:
           JOBS: ${{ inputs.jobs || '4' }}
           SLICE_NAME: full
           DIAG_ONLY: ${{ inputs.diag_only && '1' || '0' }}
+          DROP_PACK: ${{ inputs.drop_pack || '' }}
         run: bash "$GITHUB_WORKSPACE/emulator/build_checkpoint.sh"
       - name: Report checkpoint resume command
         if: steps.compile.outputs.timed_out == 'true'
