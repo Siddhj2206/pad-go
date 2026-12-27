@@ -166,5 +166,39 @@ The `OPD2305` hardware (Helio G99 / MT6789: 2×A76 + 6×A55, 8 GiB RAM, 11.35" 2
    - [`iasnezhkov/android_device_ikko_mindone`](https://github.com/iasnezhkov/android_device_ikko_mindone) proves MT6789 also runs **Linux 6.18 GKI** with source-built Kleaf modules — a great intermediate stepping stone toward mainline DT + Panfrost!
    - Key `OPD2305`-specific pieces needed for mainline later: exact display panel DTS/init sequence (1720×2408 90 Hz), touch controller, AW883xx quad-speaker amp, MT6789 Wi-Fi/BT, charging/fuel gauge, and suspend/resume.
 
+## 11. First Green Emulator Build & CI Lessons Learned
+
+The first end-to-end PixelOS 17 QPR2 (`seventeen-qpr2`) emulator image build succeeded on `main` (`cfe5bd1`):
+
+- **Workflow run:** [`52143013593`](https://github.com/Siddhj2206/pad-go/actions/runs/52143013593) (`success`)
+- **Artifact:** `emulator-image-encrypted` (ID `17993962092`, `2,681,199,524` bytes / `2.50 GiB`, 1-day retention — expires `2026-12-28T18:49:08Z`)
+- **Archive SHA-256 (`sdk-repo-linux-system-images.zip`):** `4e4e0c2f14bfc2cb9a2c17c196d4ab8bc19490a9519c7ed3e04c391aee497d13`
+- **Verified contents:** `unzip -tq` passed with no errors; contains `x86_64/kernel-ranchu`, `x86_64/ramdisk.img`, `x86_64/system.img`, and `x86_64/vendor.img`
+- **GHCR cache key:** `615a2ff816c7f2df` (`ghcr.io/siddhj2206/pad-go-build-cache`; `index-615a2ff816c7f2df` cleanly lists 7 packs after dropping truncated pack #8 from run `52128053741`)
+- **Final-run timings:**
+  - `graph` job: cache hit (~10s)
+  - `Sync pinned PixelOS sources`: `20m09s` (`-j4`, `--retry-fetches=4`, 3× retry; `.repo/` deleted after `emulator/stage.sh`, freeing ~42G raw)
+  - `clamp-sources` (2,157,082 files/symlinks/dirs): `44.4s`
+  - Streamed restore of graph + 7 packs (`pull-stream`): `~27m` (≤1 GiB temp disk)
+  - `explain` + `Pre-build`: **`ninja: no work to do.`**
+  - Final Ninja build (`[1..1315/1315]`): `46m01s` (`Build succeeded in 2761s.`)
+  - Verify + `age` encrypt: `36s`; artifact upload: `16s`
+  - Peak disk at finish: `/dev/loop0` `108G/113G` (`3.7G` free)
+
+Key fixes that made GHCR-checkpointed Android builds reliable on 4-vCPU / 145 GiB GitHub runners:
+
+1. **Direct Ninja execution** on `out/combined-custom_padgo_x86_64.ninja` (sourcing `out/env-custom_padgo_x86_64.sh` and exporting `OUT_DIR=out`) skips ~48m `ckati`/Soong mtime regeneration per run.
+2. **Timestamp preservation (`emulator/sync_ninja_mtime.py`):** drop `tar -m`, pack with `tar --format=posix` (full nanosecond pax mtimes), patch `<1s` GNU tar truncation in v4 `.ninja_deps`, and clamp **files, symlinks, AND directories** to `2020-01-01T00:00:00Z`. Missing directory clamping left `clangToolchainDepsPhonyForLdRules` at the fresh checkout timestamp and invalidated 35,172+ cached actions.
+3. **Unset inherited runner JDK env vars:** `unset ANDROID_JAVA_HOME JAVA_HOME JDK_HOME JRE_HOME` both after `lunch` and after sourcing `out/env-*.sh` so `kotlinc` uses `prebuilts/jdk/jdk25/linux-x86` from `PATH` instead of `ubuntu-24.04`'s JDK 17 (required for `--sun-misc-unsafe-memory-access=allow`).
+4. **PixelOS vs. Goldfish `build.prop` duplicate sysprops:** strip `ro.custom.device=$(CUSTOM_BUILD)` in `emulator/stage.sh` for fresh graphs, and pre-build `product_config.json` + `gen_build_prop` before patching/wrapping (restoring the original binary before checkpointing) to drop `ro.custom.device=padgo_x86_64` in `product-build.prop` and `ro.adb.secure=0` (keeping `ro.adb.secure=1`) in `system_ext-build.prop`.
+5. **Streaming restore & disk headroom:** `scripts/ghcr_cache.py pull-stream` verifies SHA-256 per layer with `DigestMismatchError` retries (5× exponential backoff), `mkfs.btrfs -m single` + `compress-force=zstd:3` + deleting `.repo/` + async removal of unused runner toolchains pushed `/dev/loop0` to `113G`, and `save_checkpoint()` checks `tar | zstd` with `pipefail` so a failed pack is never uploaded.
+
+### Next Steps (Post-Green)
+
+- **Download & test** `emulator-image-encrypted` before it expires (`2026-12-28T18:49:08Z`) by decrypting with your private `age` identity key.
+- **Optional GHCR cleanup / visibility:** consider making `ghcr.io/siddhj2206/pad-go-build-cache` public (or pruning obsolete packs with `prune-cache.yml`); note `index-615a2ff816c7f2df` has redundant pack #5 (`51945300963-1`) alongside #6 (`51977956275-1`).
+- **Parallel slices (`feat/parallel-slices`):** before merging to `main`, port the fixes above (`pull-stream`, `sync_ninja_mtime.py` directory clamping, `tar --format=posix`, `JAVA_HOME` unset, `build.prop` dedupe, `DigestMismatchError` retry, `save_checkpoint` pipefail, extra disk cleanup) and tune `SLICE_PREFIXES` using the compile-prefix histogram from run `51722903921`.
+- **Real `OPD2305` tablet bring-up (when connected over USB):** run the read-only Section 9 `adb`/`fastboot` checklist, collect exact firmware/HAL/display/audio facts, and start the ARM64 device tree following official PixelOS maintainer guidelines.
+
 
 
