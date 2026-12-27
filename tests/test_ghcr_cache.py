@@ -26,6 +26,7 @@ class _FakeOCIServer:
     def __init__(self, require_auth: bool = True):
         self.require_auth = require_auth
         self.blobs: dict[str, bytes] = {}
+        self.fail_blob_once: set[str] = set()
         self.uploads: dict[str, bytes] = {}
         self.manifests: dict[str, bytes] = {}
         self.blob_auth_seen: list[str | None] = []
@@ -67,6 +68,12 @@ class _FakeOCIServer:
                     self.send_response(404)
                     self.end_headers()
                     return
+                with parent.lock:
+                    corrupt = digest in parent.fail_blob_once
+                    if corrupt:
+                        parent.fail_blob_once.remove(digest)
+                if corrupt:
+                    data = data[: max(1, len(data) // 2)]
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
@@ -232,12 +239,69 @@ class GHCRCacheTests(unittest.TestCase):
             self.assertEqual(written, len(payload))
             self.assertEqual(dst.read_bytes(), payload)
             stream_buf = io.BytesIO()
-            streamed = pull_stream_pack(reader, "graph-abc", stream_buf, temp_dir=Path(td))
+            streamed = pull_stream_pack(
+                reader, "graph-abc", stream_buf, temp_dir=Path(td), prefetch=3
+            )
             self.assertEqual(streamed, len(payload))
             self.assertEqual(stream_buf.getvalue(), payload)
             # Cross-host redirect must never leak Authorization header.
             self.assertTrue(self.srv.blob_auth_seen)
             self.assertTrue(all(h is None for h in self.srv.blob_auth_seen))
+
+    def test_pull_stream_retries_truncated_blob(self):
+        payload = b"retry-stream-chunk-" * 120
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "pack.tar.zst"
+            src.write_bytes(payload)
+            writer = Registry(
+                f"127.0.0.1:{self.srv.port}/o/r", user="ci", token="secret", push=True
+            )
+            manifest = push_pack(writer, "ckpt-retry", src, chunk_bytes=512, workers=2)
+            # Corrupt the first delivery of layer 1 to exercise DigestMismatchError retry.
+            self.srv.fail_blob_once.add(manifest["layers"][1]["digest"])
+            reader = Registry(
+                f"127.0.0.1:{self.srv.port}/o/r", user="ci", token="secret", push=False
+            )
+            stream_buf = io.BytesIO()
+            streamed = pull_stream_pack(
+                reader, "ckpt-retry", stream_buf, temp_dir=Path(td), prefetch=3
+            )
+            self.assertEqual(streamed, len(payload))
+            self.assertEqual(stream_buf.getvalue(), payload)
+            self.assertFalse(self.srv.fail_blob_once)
+
+    def test_push_stream_deferred_manifest_and_roundtrip(self):
+        from scripts.ghcr_cache import push_stream_pack
+
+        payload = b"streaming-upload-chunk-" * 150
+        with tempfile.TemporaryDirectory() as td:
+            writer = Registry(
+                f"127.0.0.1:{self.srv.port}/o/r", user="ci", token="secret", push=True
+            )
+            manifest = push_stream_pack(
+                writer,
+                "ckpt-stream-up",
+                io.BytesIO(payload),
+                chunk_bytes=512,
+                workers=2,
+                temp_dir=Path(td),
+                annotations={"io.padgo.kind": "checkpoint"},
+                commit_manifest=False,
+            )
+            # Tag must not be visible until put_manifest is called explicitly.
+            reader = Registry(
+                f"127.0.0.1:{self.srv.port}/o/r", user="ci", token="secret", push=False
+            )
+            self.assertFalse(reader.exists("ckpt-stream-up"))
+            self.assertEqual(int(manifest["annotations"]["io.padgo.total.size"]), len(payload))
+            # Temp chunk files must already be cleaned up.
+            self.assertEqual(list(Path(td).iterdir()), [])
+            writer.put_manifest("ckpt-stream-up", manifest)
+            self.assertTrue(reader.exists("ckpt-stream-up"))
+            out = io.BytesIO()
+            got = pull_stream_pack(reader, "ckpt-stream-up", out, temp_dir=Path(td), prefetch=2)
+            self.assertEqual(got, len(payload))
+            self.assertEqual(out.getvalue(), payload)
 
     def test_read_only_blocks_writes(self):
         reader = Registry(
@@ -249,6 +313,10 @@ class GHCRCacheTests(unittest.TestCase):
             put_index(reader, "idx-1", {"packs": ["p1"]})
 
     def test_index_roundtrip_and_missing(self):
+        import os
+        from unittest import mock
+        from scripts.ghcr_cache import main as ghcr_main
+
         reader = Registry(
             f"127.0.0.1:{self.srv.port}/o/r", user="ci", token="secret", push=False
         )
@@ -258,6 +326,16 @@ class GHCRCacheTests(unittest.TestCase):
         )
         put_index(writer, "idx-1", {"packs": ["ckpt-a", "ckpt-b"]})
         self.assertEqual(get_index(reader, "idx-1"), {"packs": ["ckpt-a", "ckpt-b"]})
+        env = {
+            "CACHE_REPO": f"127.0.0.1:{self.srv.port}/o/r",
+            "CACHE_PUSH": "1",
+            "REGISTRY_USER": "ci",
+            "REGISTRY_TOKEN": "secret",
+        }
+        with mock.patch.dict(os.environ, env, clear=False):
+            rc = ghcr_main(["remove-index", "idx-1", "ckpt-a"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(get_index(reader, "idx-1"), {"packs": ["ckpt-b"]})
 
 
 if __name__ == "__main__":

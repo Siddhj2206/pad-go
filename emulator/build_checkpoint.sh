@@ -36,7 +36,7 @@ cache_cli() {
 restore_pack() {
   local tag="$1"
   echo "::group::Restore cache pack ${tag}"
-  cache_cli pull-stream "$tag" | tar --use-compress-program="zstd -d -T0" -xf -
+  cache_cli pull-stream "$tag" | tar --use-compress-program="zstd -d -q" -xf -
   df -h . "$TMP_DIR"
   echo "::endgroup::"
 }
@@ -146,7 +146,7 @@ WRAP
 if [[ "${RESTORE_CACHE:-1}" == "1" ]]; then
   echo "::group::Clamp source timestamps to 2020-01-01 UTC"
   python3 "$GITHUB_WORKSPACE/emulator/sync_ninja_mtime.py" clamp-sources .
-  if [[ -d prebuilts/clang ]]; then
+  if [[ "${DEBUG_EXPLAIN:-0}" == "1" || "${DIAG_ONLY:-0}" == "1" ]] && [[ -d prebuilts/clang ]]; then
     echo "Checking prebuilts/clang for any unclamped timestamps (> 2020-01-02):"
     find prebuilts/clang -newermt "2020-01-02" -ls 2>/dev/null | head -n 20 || true
   fi
@@ -218,23 +218,30 @@ save_checkpoint() {
   fi
 
   local ckpt_tag="ckpt-${CACHE_KEY}-${SLICE_NAME}-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}"
-  local archive="$TMP_DIR/${ckpt_tag}.tar.zst"
-  echo "Packing ${file_count} new/updated output file(s) into ${ckpt_tag}..."
+  local manifest_json="$TMP_DIR/${ckpt_tag}.manifest.json"
+  echo "Streaming ${file_count} new/updated output file(s) into ${ckpt_tag}..."
   df -h . "$TMP_DIR"
   # Use POSIX pax format to preserve full nanosecond mtimes for Ninja .ninja_deps.
   # Check pipeline status explicitly because callers using `save_checkpoint || ...`
-  # disable `set -e` inside the function body.
-  if ! (set -o pipefail; tar --format=posix --null --files-from="$list_file" -cf - | zstd -T0 -1 -o "$archive"); then
-    echo "::error::Failed to pack ${ckpt_tag}; deleting partial archive and skipping upload."
-    rm -f "$archive" "$list_file"
+  # disable `set -e` inside the function body. Deferring put-manifest until after
+  # pipefail succeeds prevents publishing a tag from a truncated tar/zstd stream.
+  if ! (
+    set -o pipefail
+    tar --format=posix --null --files-from="$list_file" -cf - \
+      | zstd -T0 -3 \
+      | cache_cli push-stream "$ckpt_tag" \
+          --manifest-out "$manifest_json" \
+          --annotation "io.padgo.kind=checkpoint" \
+          --annotation "io.padgo.slice=${SLICE_NAME}" \
+          --annotation "io.padgo.files=${file_count}"
+  ); then
+    echo "::error::Failed to stream ${ckpt_tag}; discarding staged manifest and skipping commit."
+    rm -f "$manifest_json" "$list_file"
     return 1
   fi
-  ls -lh "$archive"
-  cache_cli push "$ckpt_tag" "$archive" \
-    --annotation "io.padgo.kind=checkpoint" \
-    --annotation "io.padgo.slice=${SLICE_NAME}" \
-    --annotation "io.padgo.files=${file_count}" || { rm -f "$archive" "$list_file"; return 1; }
-  rm -f "$archive" "$list_file"
+  rm -f "$list_file"
+  cache_cli put-manifest "$ckpt_tag" "$manifest_json" || { rm -f "$manifest_json"; return 1; }
+  rm -f "$manifest_json"
   cache_cli append-index "$INDEX_TAG" "$ckpt_tag" || return 1
   if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
     echo "checkpoint_tag=${ckpt_tag}" >> "$GITHUB_OUTPUT"
@@ -262,59 +269,72 @@ set +e
     # Soong/Kati commands reference $OUT_DIR literally (e.g. header-abi-dumper).
     export OUT_DIR="${OUT_DIR:-out}"
     echo "OUT_DIR=${OUT_DIR} ANDROID_BUILD_TOP=${ANDROID_BUILD_TOP:-} TARGET_PRODUCT=${TARGET_PRODUCT:-}"
-    echo "::group::Explain why previously-built targets are dirty"
-    for t in \
-      out/host/linux-x86/lib64/libicuuc-host.so \
-      out/host/linux-x86/bin/merge_json \
-      out/host/linux-x86/bin/gen_build_prop \
-      out/soong/.intermediates/build/soong/product_config/product_config.json \
-      out/target/product/emu64x/system/bin/tune2fs \
-      out/target/product/emu64x/system/lib64/libzstd.so; do
-      echo "--- $t ---"
-      stat -c '%n mtime=%y size=%s' "$t" 2>&1 || true
-    done
-    "$ninja_bin" -f "$combined" -n -d explain -o usesphonyoutputs=yes \
-      out/host/linux-x86/lib64/libicuuc-host.so \
-      out/host/linux-x86/bin/merge_json \
-      out/target/product/emu64x/system/bin/tune2fs \
-      out/target/product/emu64x/system/lib64/libzstd.so 2>&1 | head -n 160 || true
-    echo "::endgroup::"
-    echo "::group::Pre-build product_config.json and gen_build_prop"
-    "$ninja_bin" -f "$combined" \
-      -d keepdepfile -d keeprsp \
-      -o usesphonyoutputs=yes \
-      -w dupbuild=err -w missingdepfile=err \
-      -j"$JOBS" \
-      out/soong/.intermediates/build/soong/product_config/product_config.json \
-      out/host/linux-x86/bin/gen_build_prop
-    patch_product_config
-    wrap_gen_build_prop
-    echo "::endgroup::"
-    echo "::group::Pre-flight build.prop validation"
-    "$ninja_bin" -f "$combined" \
-      -d keepdepfile -d keeprsp \
-      -o usesphonyoutputs=yes \
-      -w dupbuild=err -w missingdepfile=err \
-      -j"$JOBS" \
-      out/soong/.intermediates/build/soong/product-build.prop/android_common/build.prop \
-      out/soong/.intermediates/build/soong/system_ext-build.prop/android_common/build.prop
-    if "$ninja_bin" -f "$combined" -n -o usesphonyoutputs=yes \
-      out/soong/.intermediates/build/soong/system-build.prop/android_common/build.prop >/dev/null 2>&1; then
+    pc_json="out/soong/.intermediates/build/soong/product_config/product_config.json"
+    prod_prop="out/soong/.intermediates/build/soong/product-build.prop/android_common/build.prop"
+    sysext_prop="out/soong/.intermediates/build/soong/system_ext-build.prop/android_common/build.prop"
+    if [[ "${DEBUG_EXPLAIN:-0}" == "1" || "${DIAG_ONLY:-0}" == "1" ]]; then
+      echo "::group::Explain why previously-built targets are dirty"
+      for t in \
+        out/host/linux-x86/lib64/libicuuc-host.so \
+        out/host/linux-x86/bin/merge_json \
+        out/host/linux-x86/bin/gen_build_prop \
+        "$pc_json" \
+        out/target/product/emu64x/system/bin/tune2fs \
+        out/target/product/emu64x/system/lib64/libzstd.so; do
+        echo "--- $t ---"
+        stat -c '%n mtime=%y size=%s' "$t" 2>&1 || true
+      done
+      "$ninja_bin" -f "$combined" -n -d explain -o usesphonyoutputs=yes \
+        out/host/linux-x86/lib64/libicuuc-host.so \
+        out/host/linux-x86/bin/merge_json \
+        out/target/product/emu64x/system/bin/tune2fs \
+        out/target/product/emu64x/system/lib64/libzstd.so 2>&1 | head -n 160 || true
+      echo "::endgroup::"
+    fi
+    if [[ "${PREFLIGHT_BUILD_PROP:-0}" == "1" || "${DIAG_ONLY:-0}" == "1" || ! -f "$pc_json" || ! -f "$GBP_BIN" ]]; then
+      echo "::group::Pre-build product_config.json and gen_build_prop"
       "$ninja_bin" -f "$combined" \
         -d keepdepfile -d keeprsp \
         -o usesphonyoutputs=yes \
         -w dupbuild=err -w missingdepfile=err \
         -j"$JOBS" \
-        out/soong/.intermediates/build/soong/system-build.prop/android_common/build.prop
+        "$pc_json" \
+        "$GBP_BIN"
+      echo "::endgroup::"
     fi
-    echo "::endgroup::"
+    patch_product_config
+    wrap_gen_build_prop
+    if [[ "${PREFLIGHT_BUILD_PROP:-0}" == "1" || "${DIAG_ONLY:-0}" == "1" || ! -f "$prod_prop" || ! -f "$sysext_prop" ]]; then
+      echo "::group::Pre-flight build.prop validation"
+      "$ninja_bin" -f "$combined" \
+        -d keepdepfile -d keeprsp \
+        -o usesphonyoutputs=yes \
+        -w dupbuild=err -w missingdepfile=err \
+        -j"$JOBS" \
+        "$prod_prop" \
+        "$sysext_prop"
+      if [[ "${DIAG_ONLY:-0}" == "1" ]]; then
+        if "$ninja_bin" -f "$combined" -n -o usesphonyoutputs=yes \
+          out/soong/.intermediates/build/soong/system-build.prop/android_common/build.prop >/dev/null 2>&1; then
+          "$ninja_bin" -f "$combined" \
+            -d keepdepfile -d keeprsp \
+            -o usesphonyoutputs=yes \
+            -w dupbuild=err -w missingdepfile=err \
+            -j"$JOBS" \
+            out/soong/.intermediates/build/soong/system-build.prop/android_common/build.prop
+        fi
+      fi
+      echo "::endgroup::"
+    fi
     if [[ "${DIAG_ONLY:-0}" == "1" ]]; then
       echo "DIAG_ONLY=1; exiting after explain diagnostics and build.prop validation."
       exit 0
     fi
-    echo "::group::Ninja dry-run explain sample"
-    timeout 60s "$ninja_bin" -f "$combined" -n -d explain -o usesphonyoutputs=yes "$TARGET" 2>&1 | head -n 60 || true
-    echo "::endgroup::"
+    if [[ "${DEBUG_EXPLAIN:-0}" == "1" ]]; then
+      echo "::group::Ninja dry-run explain sample"
+      timeout 60s "$ninja_bin" -f "$combined" -n -d explain -o usesphonyoutputs=yes "$TARGET" 2>&1 | head -n 60 || true
+      echo "::endgroup::"
+    fi
     timeout --kill-after=2m "${BUDGET_MINUTES}m" \
       "$ninja_bin" -f "$combined" \
         -d keepdepfile -d keeprsp -d stats \
